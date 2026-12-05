@@ -118,6 +118,13 @@ public sealed class GameLauncher
         LogRedactor.Register(options.AccessToken);
         using var operation = DataOperationGate.EnterOperation();
         var versionDir = Path.Combine(GamePaths.VersionsDir, id);
+        var plannedGameDir = options.VersionIsolation || ExternalSourceService.IsReference(id) ? versionDir : GamePaths.Root;
+        var reference = ExternalSourceService.GetReference(id);
+        using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Running, versionDir,
+            Path.Combine(plannedGameDir, "saves"), Path.Combine(plannedGameDir, "mods"),
+            reference is null ? versionDir : Path.Combine(reference.Root, "versions", reference.Version),
+            reference is null ? Path.Combine(plannedGameDir, "saves") : Path.Combine(reference.Root, "saves"),
+            reference is null ? Path.Combine(plannedGameDir, "mods") : Path.Combine(reference.Root, "mods"));
         var jsonPath = Path.Combine(versionDir, $"{id}.json");
         if (!File.Exists(jsonPath)) return new LaunchResult(false, $"版本 {id} 还没有安装", null);
 
@@ -247,6 +254,7 @@ public sealed class GameLauncher
         process.ErrorDataReceived += (_, e) => { if (e.Data is not null) AppendLine(logPath, e.Data); };
 
         var runningLease = DataOperationGate.EnterOperation();
+        var runningInstance = instance.Retain();
         process.Exited += (_, _) =>
         {
             try
@@ -263,6 +271,7 @@ public sealed class GameLauncher
                 if (ReferenceEquals(ActiveProcess, process)) ActiveProcess = null;
             }
             runningLease.Dispose();
+            runningInstance.Dispose();
         };
 
         var started = false;
@@ -282,7 +291,7 @@ public sealed class GameLauncher
         catch
         {
             // 已启动的进程继续持有租约到退出；启动失败才立即释放。
-            if (!started) { runningLease.Dispose(); process.Dispose(); }
+            if (!started) { runningInstance.Dispose(); runningLease.Dispose(); process.Dispose(); }
             throw;
         }
 

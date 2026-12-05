@@ -73,7 +73,7 @@
                             </ItemsControl>
                         </ScrollViewer>
 
-                        <TextBlock x:Name="EmptyText" Text="还没有备份。回到存档页点「备份」，给这个世界拍张快照。"
+                        <TextBlock x:Name="EmptyText" Text="还没有备份。退出游戏后，回到存档页点「备份」。"
                                    Style="{StaticResource Caption}"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"
                                    Visibility="Collapsed" />
@@ -83,8 +83,8 @@
                 <Grid Grid.Row="3" Margin="0,16,0,0">
                     <TextBlock x:Name="StatusText" Style="{StaticResource Caption}"
                                Foreground="{DynamicResource AccentDeep}" VerticalAlignment="Center"
-                               TextTrimming="CharacterEllipsis" Margin="0,0,90,0" />
-                    <Button Style="{StaticResource PrimaryButton}" Content="关闭" Width="88"
+                               TextTrimming="CharacterEllipsis" Margin="0,0,110,0" />
+                    <Button Style="{StaticResource PrimaryButton}" Content="关闭 / 取消" Width="100"
                             HorizontalAlignment="Right" Click="Close_Click" />
                 </Grid>
             </Grid>

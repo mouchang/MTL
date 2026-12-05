@@ -74,6 +74,7 @@ public sealed class FabricLoader
             ? $"fabric-loader-{loaderVersion}-{gameVersion}"
             : instanceName.Trim();
         var versionDir = Path.Combine(GamePaths.VersionsDir, id);
+        using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, versionDir);
         Directory.CreateDirectory(versionDir);
         await File.WriteAllTextAsync(Path.Combine(versionDir, $"{id}.json"), json, cancellationToken);
 

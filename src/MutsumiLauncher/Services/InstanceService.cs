@@ -183,8 +183,11 @@ public static class InstanceService
     public static void Rename(string oldName, string newName)
     {
         using var operation = DataOperationGate.EnterOperation();
+        SafePaths.FileName(oldName);
+        SafePaths.FileName(newName);
         var oldDir = DirFor(oldName);
         var newDir = DirFor(newName);
+        using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Exclusive, oldDir, newDir);
 
         if (!Directory.Exists(oldDir))
             throw new InvalidOperationException($"实例「{oldName}」不存在。");
@@ -238,7 +241,9 @@ public static class InstanceService
     public static void Delete(string name)
     {
         using var operation = DataOperationGate.EnterOperation();
+        SafePaths.FileName(name);
         var dir = DirFor(name);
+        using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Exclusive, dir);
         if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
 
         InstanceSettings.Delete(name);

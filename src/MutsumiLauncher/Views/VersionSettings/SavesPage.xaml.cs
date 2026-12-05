@@ -13,10 +13,12 @@ public partial class SavesPage : UserControl, IInstancePage
     private string _query = string.Empty;
     private List<SaveWorldItem> _items = [];
     private bool _busy;
+    private CancellationTokenSource? _cancellation;
 
     public SavesPage()
     {
         InitializeComponent();
+        Unloaded += (_, _) => _cancellation?.Cancel();
     }
 
     private string GameDir => InstanceService.GameDirFor(_version);
@@ -27,6 +29,7 @@ public partial class SavesPage : UserControl, IInstancePage
 
     public void SetInstance(string version)
     {
+        _cancellation?.Cancel();
         _version = version;
 
         _query = string.Empty;
@@ -118,14 +121,18 @@ public partial class SavesPage : UserControl, IInstancePage
         var backupsDir = BackupsDir;
 
         _busy = true;
+        _cancellation = new CancellationTokenSource();
+        CancelBackupButton.Visibility = Visibility.Visible;
         button.IsEnabled = false;
         BusyText.Text = $"正在备份「{item.DisplayName}」…";
 
         try
         {
-            var backup = await SavesService.BackupAsync(backupsDir, item.World);
+            var backup = await SavesService.BackupAsync(backupsDir, item.World,
+                new Progress<double>(value => { if (_busy) BusyText.Text = $"正在备份「{item.DisplayName}」… {value:P0}"; }), _cancellation.Token);
             Toast($"已备份「{item.DisplayName}」（{InstanceService.FormatSize(backup.SizeBytes)}）");
         }
+        catch (OperationCanceledException) { Toast("已取消备份，未提交的临时文件已清理。"); }
         catch (Exception ex)
         {
             AppLog.Error(ex, "backup save");
@@ -134,6 +141,9 @@ public partial class SavesPage : UserControl, IInstancePage
         finally
         {
             _busy = false;
+            _cancellation.Dispose();
+            _cancellation = null;
+            CancelBackupButton.Visibility = Visibility.Collapsed;
             button.IsEnabled = true;
             BusyText.Text = string.Empty;
         }
@@ -152,43 +162,54 @@ public partial class SavesPage : UserControl, IInstancePage
         }
 
         _busy = true;
+        _cancellation = new CancellationTokenSource();
+        CancelBackupButton.Visibility = Visibility.Visible;
+        var targets = _items.ToList();
+        var backupsDir = BackupsDir;
 
-        var total = _items.Count;
+        var total = targets.Count;
         var succeeded = 0;
         var index = 0;
 
         try
         {
-            foreach (var item in _items)
+            foreach (var item in targets)
             {
+                _cancellation.Token.ThrowIfCancellationRequested();
                 index++;
                 BusyText.Text = $"正在备份「{item.DisplayName}」…（{index}/{total}）";
 
                 try
                 {
-                    await SavesService.BackupAsync(BackupsDir, item.World);
+                    await SavesService.BackupAsync(backupsDir, item.World, token: _cancellation.Token);
                     succeeded++;
                 }
+                catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
                 {
                     AppLog.Error(ex, "backup save " + item.World.Folder);
                 }
             }
+            Toast(succeeded == total ? $"已备份全部 {total} 个存档。" : $"备份完成 {succeeded}/{total}，失败的可以看日志。");
         }
+        catch (OperationCanceledException) { Toast($"已取消，成功备份 {succeeded}/{total} 个存档。"); }
         finally
         {
             _busy = false;
+            _cancellation.Dispose();
+            _cancellation = null;
+            CancelBackupButton.Visibility = Visibility.Collapsed;
             BusyText.Text = string.Empty;
             await ReloadAsync();
         }
 
-        Toast(succeeded == total
-            ? $"已备份全部 {total} 个存档。"
-            : $"备份完成 {succeeded}/{total}，失败的可以看日志。");
     }
+
+    private void CancelBackup_Click(object sender, RoutedEventArgs e) => _cancellation?.Cancel();
 
     private void Restore_Click(object sender, RoutedEventArgs e)
     {
+        if (_busy) return;
         if (sender is not Button { Tag: SaveWorldItem item }) return;
 
         var dialog = new SavesBackupDialog(item.World, BackupsDir)
@@ -203,6 +224,7 @@ public partial class SavesPage : UserControl, IInstancePage
 
     private void Delete_Click(object sender, RoutedEventArgs e)
     {
+        if (_busy) return;
         if (sender is not Button { Tag: SaveWorldItem item }) return;
 
         var confirmed = MessageDialog.Show(Window.GetWindow(this), "删除存档",

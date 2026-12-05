@@ -120,6 +120,9 @@ public sealed class ForgeLoader
         var temp = Path.Combine(GamePaths.TempDir, "loader-" + Guid.NewGuid().ToString("N"));
         var vanillaId = baseVersionId ?? gameVersion;
         var vanillaDir = Path.Combine(GamePaths.VersionsDir, vanillaId);
+        using var sourceInstance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, vanillaDir);
+        using var targetInstance = string.IsNullOrWhiteSpace(instanceName) ? null :
+            InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, InstanceService.DirFor(instanceName.Trim()));
         var vanillaJson = Path.Combine(vanillaDir, $"{vanillaId}.json");
         if (!File.Exists(vanillaJson))
             throw new InvalidOperationException($"请先安装原版 {gameVersion}");
@@ -197,6 +200,7 @@ public sealed class ForgeLoader
 
             var id = Path.GetFileName(produced[0]);
             var finalName = string.IsNullOrWhiteSpace(instanceName) ? id : instanceName.Trim();
+            using var finalInstance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, InstanceService.DirFor(finalName));
             var finalDir = Path.Combine(GamePaths.VersionsDir, finalName);
             CopyDirectory(produced[0], finalDir);
 

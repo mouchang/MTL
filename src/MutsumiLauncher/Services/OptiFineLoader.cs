@@ -64,6 +64,9 @@ public sealed class OptiFineLoader
     {
         using var operation = DataOperationGate.EnterOperation();
         var vanillaDir = Path.Combine(GamePaths.VersionsDir, gameVersion);
+        using var sourceInstance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, vanillaDir);
+        using var targetInstance = string.IsNullOrWhiteSpace(instanceName) ? null :
+            InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, InstanceService.DirFor(instanceName.Trim()));
         var vanillaJson = Path.Combine(vanillaDir, $"{gameVersion}.json");
         if (!File.Exists(vanillaJson))
             throw new InvalidOperationException($"请先安装原版 {gameVersion}");
@@ -112,6 +115,7 @@ public sealed class OptiFineLoader
             if (Directory.Exists(libraries)) CopyDirectory(libraries, GamePaths.LibrariesDir);
 
             var finalName = string.IsNullOrWhiteSpace(instanceName) ? producedId : instanceName.Trim();
+            using var finalInstance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, InstanceService.DirFor(finalName));
             var finalDir = Path.Combine(GamePaths.VersionsDir, finalName);
             CopyDirectory(producedDir, finalDir);
             RenameVersion(finalDir, producedId, finalName);

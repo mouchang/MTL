@@ -31,7 +31,8 @@ public static class SafeArchive
         }
     }
 
-    public static void Extract(ZipArchive archive, string prefix, string root, CancellationToken token)
+    public static void Extract(ZipArchive archive, string prefix, string root, CancellationToken token,
+        IProgress<double>? progress = null)
     {
         Validate(archive);
         // 先解析所有目标，避免后面的恶意条目让前面的文件先被覆盖。
@@ -41,6 +42,9 @@ public static class SafeArchive
             .Select(e => (Entry: e, Target: SafePaths.ResolveFile(root, e.FullName[prefix.Length..])))
             .ToList();
 
+        var total = files.Sum(file => file.Entry.Length);
+        long done = 0;
+        var lastReport = System.Diagnostics.Stopwatch.StartNew();
         foreach (var (entry, target) in files)
         {
             token.ThrowIfCancellationRequested();
@@ -63,6 +67,12 @@ public static class SafeArchive
                         if (written > entry.Length || written > MaxEntryBytes)
                             throw new InvalidDataException("解压内容超出声明大小。");
                         output.Write(buffer, 0, count);
+                        done += count;
+                        if (lastReport.ElapsedMilliseconds >= 150)
+                        {
+                            progress?.Report(total == 0 ? 0 : (double)done / total);
+                            lastReport.Restart();
+                        }
                     }
                     if (written != entry.Length) throw new InvalidDataException("整合包文件不完整。");
                 }

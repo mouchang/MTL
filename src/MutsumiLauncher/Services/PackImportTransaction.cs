@@ -56,6 +56,7 @@ internal sealed class PackImportTransaction : IDisposable
              || File.Exists(SafePaths.ResolveFile(_settings, name + ".json")); i++)
             name = _name + "-" + i;
         var target = SafePaths.ResolveFile(_versions, name);
+        using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, target);
         var settings = SafePaths.ResolveFile(_settings, name + ".json");
         var ownsSettings = false;
         try

@@ -476,6 +476,8 @@ public partial class VersionDetailView : UserControl
         {
             using var operation = DataOperationGate.EnterOperation();
             SafePaths.FileName(instanceName);
+            using var instanceOperation = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use,
+                InstanceService.DirFor(instanceName));
             installLock = InstallLocks.GetOrAdd(Path.GetFullPath(InstanceService.DirFor(instanceName)), _ => new SemaphoreSlim(1, 1));
             if (!installLock.Wait(0)) throw new InvalidOperationException("同一实例已有安装任务，请等待完成后重试。");
             ownsLock = true;

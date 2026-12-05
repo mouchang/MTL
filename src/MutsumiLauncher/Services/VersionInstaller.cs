@@ -111,6 +111,7 @@ public sealed class VersionInstaller
 
         var name = string.IsNullOrWhiteSpace(instanceName) ? id : instanceName.Trim();
         var versionDir = Path.Combine(GamePaths.VersionsDir, name);
+        using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, versionDir);
         Directory.CreateDirectory(versionDir);
 
         progress?.Report(new InstallProgress(1, $"获取 {id} 的版本信息…"));

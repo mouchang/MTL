@@ -14,18 +14,22 @@ internal static class ModUpdateService
 
     public static IDisposable EnterMutation(string directory)
     {
-        var path = Path.GetFullPath(directory);
+        var path = InstanceOperationGate.CanonicalPath(directory);
         var operation = DataOperationGate.EnterOperation();
+        IDisposable instance;
+        try { instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, path); }
+        catch { operation.Dispose(); throw; }
         var gate = Gates.GetOrAdd(path, _ => new SemaphoreSlim(1, 1));
         if (!gate.Wait(0))
         {
             operation.Dispose();
+            instance.Dispose();
             throw new InvalidOperationException("该实例正在更新 Mod，请等待完成后再修改。");
         }
-        return new MutationLease(operation, gate);
+        return new MutationLease(operation, instance, gate);
     }
 
-    private sealed class MutationLease(IDisposable operation, SemaphoreSlim gate) : IDisposable
+    private sealed class MutationLease(IDisposable operation, IDisposable instance, SemaphoreSlim gate) : IDisposable
     {
         private int _disposed;
         public void Dispose()
@@ -33,6 +37,7 @@ internal static class ModUpdateService
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             gate.Release();
             operation.Dispose();
+            instance.Dispose();
         }
     }
 
@@ -40,7 +45,8 @@ internal static class ModUpdateService
         CancellationToken token, Func<string, CancellationToken, Task>? download = null)
     {
         using var operation = DataOperationGate.EnterOperation();
-        var root = Path.GetFullPath(request.Directory);
+        var root = InstanceOperationGate.CanonicalPath(request.Directory);
+        using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, root);
         var old = SafePaths.ResolveFile(root, SafePaths.FileName(request.OldFile));
         var name = SafePaths.FileName(request.FileName) + (request.Enabled ? "" : ".disabled");
         var target = SafePaths.ResolveFile(root, name);

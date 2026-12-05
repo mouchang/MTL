@@ -235,6 +235,8 @@ public static class ExternalSourceService
         try
         {
             var dir = System.IO.Path.Combine(GamePaths.VersionsDir, instance);
+            using var operation = DataOperationGate.EnterOperation();
+            using var instanceLease = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Exclusive, dir);
             if (!Directory.Exists(dir))
             {
                 error = "找不到这个引用实例。";
@@ -270,6 +272,7 @@ public static class ExternalSourceService
 
                 try
                 {
+                    using var ancestorLease = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Exclusive, ancestorDir);
                     var jar = System.IO.Path.Combine(ancestorDir, ancestor + ".jar");
                     if (File.Exists(jar)) File.Delete(jar);
 

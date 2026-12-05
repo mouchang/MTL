@@ -54,6 +54,8 @@ public static class MinecraftImportService
         IProgress<Progress>? progress, CancellationToken cancellationToken)
     {
         using var operation = DataOperationGate.EnterOperation();
+        using var instances = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use,
+            versions.Select(version => SafePaths.ResolveFile(versionsDir, SafePaths.FileName(version))).Append(root).ToArray());
         // 整个 .minecraft 还可能有未勾选版本、存档、截图等；不能仅凭版本导入成功删除它。
         if (options.DeleteWholeSource)
             throw new InvalidOperationException("为保护未导入的存档和其它文件，不再自动删除整个源 .minecraft；请验证后自行清理。");
