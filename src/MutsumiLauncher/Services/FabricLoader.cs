@@ -67,6 +67,7 @@ public sealed class FabricLoader
         CancellationToken cancellationToken = default)
     {
         progress?.Report(new InstallProgress(5, "获取 Fabric 配置…"));
+        using var operation = DataOperationGate.EnterOperation();
         var json = await GetProfileJsonAsync(gameVersion, loaderVersion, cancellationToken);
 
         var id = string.IsNullOrWhiteSpace(instanceName)

@@ -41,6 +41,7 @@ public static class LayoutMigrator
 
         try
         {
+            using var migration = DataOperationGate.EnterMigration();
             Directory.CreateDirectory(target);
 
             foreach (var name in Shared)

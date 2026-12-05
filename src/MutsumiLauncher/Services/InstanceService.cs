@@ -182,6 +182,7 @@ public static class InstanceService
 
     public static void Rename(string oldName, string newName)
     {
+        using var operation = DataOperationGate.EnterOperation();
         var oldDir = DirFor(oldName);
         var newDir = DirFor(newName);
 
@@ -236,6 +237,7 @@ public static class InstanceService
 
     public static void Delete(string name)
     {
+        using var operation = DataOperationGate.EnterOperation();
         var dir = DirFor(name);
         if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
 

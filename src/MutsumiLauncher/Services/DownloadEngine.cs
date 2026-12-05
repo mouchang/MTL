@@ -146,6 +146,8 @@ public static class DownloadEngine
         string targetPath, string? sha1 = null, long? expectedSize = null,
         IProgress<DownloadProgress>? progress = null, CancellationToken cancellationToken = default)
     {
+        using var operation = DataOperationGate.EnterOperation();
+        cancellationToken.ThrowIfCancellationRequested();
         if (endpoints.Count == 0)
             throw new InvalidOperationException("没有可用的下载地址。");
 

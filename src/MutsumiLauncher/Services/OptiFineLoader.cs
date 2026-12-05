@@ -62,6 +62,7 @@ public sealed class OptiFineLoader
         IProgress<InstallProgress>? progress = null, string? instanceName = null,
         CancellationToken cancellationToken = default)
     {
+        using var operation = DataOperationGate.EnterOperation();
         var vanillaDir = Path.Combine(GamePaths.VersionsDir, gameVersion);
         var vanillaJson = Path.Combine(vanillaDir, $"{gameVersion}.json");
         if (!File.Exists(vanillaJson))

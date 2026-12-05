@@ -92,9 +92,9 @@ public partial class DownloadPanelView : UserControl
         if (sender is Button { Tag: DownloadTask task }) DownloadCenter.Cancel(task);
     }
 
-    private void RetryTask_Click(object sender, RoutedEventArgs e)
+    private async void RetryTask_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: DownloadTask task }) DownloadCenter.Retry(task);
+        if (sender is Button { Tag: DownloadTask task }) await DownloadCenter.RetryAsync(task);
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();

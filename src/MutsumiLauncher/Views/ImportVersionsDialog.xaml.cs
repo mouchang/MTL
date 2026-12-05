@@ -47,6 +47,13 @@ public partial class ImportVersionsDialog : Window
         InitializeComponent();
 
         _root = root;
+        Closing += (_, e) =>
+        {
+            if (!_busy) return;
+            _cts?.Cancel();
+            e.Cancel = true;
+            StatusText.Text = "正在停止导入，请等待文件操作结束。";
+        };
         SourceText.Text = root;
 
         foreach (var version in versions)
@@ -138,6 +145,7 @@ public partial class ImportVersionsDialog : Window
             if (result.Imported.Count > 0)
             {
                 MessageDialog.Show(this, "导入完成", summary, "好的", null);
+                _busy = false;
                 DialogResult = true;
             }
         }

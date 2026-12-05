@@ -78,10 +78,10 @@
                 <StackPanel Grid.Row="3" Margin="2,12,0,0">
                     <CheckBox x:Name="CopySharedCheck" IsChecked="True"
                               Content="同时补齐缺失的 libraries / assets（已存在的跳过）" />
-                    <CheckBox x:Name="DeleteSourceCheck" IsChecked="True" Margin="0,8,0,0"
+                    <CheckBox x:Name="DeleteSourceCheck" IsChecked="False" Margin="0,8,0,0"
                               Content="导入成功后删除源 versions&lt;版本&gt; 目录" />
-                    <CheckBox x:Name="DeleteWholeCheck" Margin="0,8,0,0"
-                              Content="全部成功后删除整个源 .minecraft（不可恢复）" />
+                    <CheckBox x:Name="DeleteWholeCheck" Margin="0,8,0,0" IsEnabled="False"
+                              Content="源 .minecraft 整体保留，验证后请自行清理" />
                     <TextBlock x:Name="StatusText" Style="{StaticResource Caption}" Margin="0,10,0,0" />
                     <ProgressBar x:Name="Progress" Style="{StaticResource RoundedProgress}"
                                  Margin="0,10,0,0" Minimum="0" Maximum="100" Visibility="Collapsed" />

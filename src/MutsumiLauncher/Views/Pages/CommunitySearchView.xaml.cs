@@ -679,7 +679,7 @@ public partial class CommunitySearchView : UserControl
     {
         var owner = Window.GetWindow(this) as MainWindow;
         var task = DownloadCenter.Begin($"导入整合包：{System.IO.Path.GetFileName(filePath)}");
-        task.RetryAction = () => _ = ImportPackAsync(filePath);
+        task.RetryAction = () => ImportPackAsync(filePath);
 
         try
         {
@@ -699,14 +699,14 @@ public partial class CommunitySearchView : UserControl
         catch (OperationCanceledException)
         {
             StatusText.Text = "已取消导入";
-            DownloadCenter.Complete(task, "已取消");
+            DownloadCenter.Cancelled(task);
             owner?.ShowToast("已取消导入");
         }
         catch (Exception ex)
         {
             AppLog.Error(ex, "import modpack");
             StatusText.Text = "导入失败：" + ex.Message;
-            DownloadCenter.Complete(task, "失败：" + ex.Message);
+            DownloadCenter.Fail(task, "失败：" + ex.Message);
             owner?.ShowToast("导入失败：" + ex.Message);
         }
     }

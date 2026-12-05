@@ -620,6 +620,7 @@ public partial class SettingsPage : UserControl
         try
         {
             _changingPaths = true;
+            using var migration = DataOperationGate.EnterMigration();
             if (migrate && !await MigrateAsync(old, picked)) return;
             GamePaths.SetRoot(picked);
             RefreshPaths();
@@ -653,6 +654,7 @@ public partial class SettingsPage : UserControl
         try
         {
             _changingPaths = true;
+            using var migration = DataOperationGate.EnterMigration();
             if (migrate && !await MigrateAsync(old, picked)) return;
             // 不覆盖另一套启动器的账号配置；取消迁移也需明确检查目标冲突。
             if (!migrate && Directory.Exists(picked) && Directory.EnumerateFileSystemEntries(picked).Any())
@@ -823,12 +825,12 @@ public partial class SettingsPage : UserControl
         }
         catch (OperationCanceledException)
         {
-            if (updateTask is not null) DownloadCenter.Complete(updateTask, "已取消更新");
+            if (updateTask is not null) DownloadCenter.Cancelled(updateTask, "已取消更新");
             UpdateStatus.Text = "已取消更新";
         }
         catch (Exception ex)
         {
-            if (updateTask is not null) DownloadCenter.Complete(updateTask, "更新失败，未启动安装程序");
+            if (updateTask is not null) DownloadCenter.Fail(updateTask, "更新失败，未启动安装程序");
             UpdateStatus.Text = ex.Message;
             AppLog.Error(ex, "auto update");
         }

@@ -16,6 +16,7 @@ public static class ModpackImporter
     public static async Task<string> ImportAsync(string filePath,
         IProgress<InstallProgress>? progress = null, CancellationToken cancellationToken = default)
     {
+        using var operation = DataOperationGate.EnterOperation();
         await ImportGate.WaitAsync(cancellationToken);
         try
         {

@@ -734,10 +734,10 @@ public partial class ModrinthDetailView : UserControl
         _installing = true;
         // 不要 indeterminate：进度条要跟着真实百分比走
         var task = DownloadCenter.Begin($"安装 {row.Version.Name}");
-        task.RetryAction = () => InstallFile_Click(sender, new RoutedEventArgs());
 
         try
         {
+            using var operation = DataOperationGate.EnterOperation();
             DownloadCenter.Report(task, "正在下载文件…", 20);
 
             // 从实例进来时直接定位到该实例的目录：系统对话框里一眼就能看到装到哪
@@ -768,12 +768,40 @@ public partial class ModrinthDetailView : UserControl
 
             if (confirmed != true)
             {
-                DownloadCenter.Complete(task, "已取消安装");
+                DownloadCenter.Cancelled(task, "已取消安装");
                 return;
             }
 
             var targetDirectory = Path.GetDirectoryName(dialog.FileName) ?? directory;
             var chosenName = Path.GetFileName(dialog.FileName);
+
+            var isPack = _item.Hit.ProjectType == "modpack";
+            row = new ModrinthFileRow
+            {
+                Version = System.Text.Json.JsonSerializer.Deserialize<ModrinthVersion>(System.Text.Json.JsonSerializer.Serialize(row.Version))!,
+                File = System.Text.Json.JsonSerializer.Deserialize<ModrinthFile>(System.Text.Json.JsonSerializer.Serialize(row.File))!,
+            };
+            task.RetryAction = () => RetryFileAsync(row, targetDirectory, chosenName, isPack);
+            await InstallChosenFileAsync(task, row, targetDirectory, chosenName, isPack);
+        }
+        catch (OperationCanceledException) { DownloadCenter.Cancelled(task, "已取消安装"); }
+        catch (Exception ex) { AppLog.Error(ex, "choose install file"); DownloadCenter.Fail(task, "失败：" + ex.Message); }
+        finally { _installing = false; }
+    }
+
+    private async Task RetryFileAsync(ModrinthFileRow row, string directory, string name, bool isPack)
+    {
+        var task = DownloadCenter.Begin($"安装 {row.Version.Name}");
+        task.RetryAction = () => RetryFileAsync(row, directory, name, isPack);
+        await InstallChosenFileAsync(task, row, directory, name, isPack);
+    }
+
+    private async Task InstallChosenFileAsync(DownloadTask task, ModrinthFileRow row,
+        string targetDirectory, string chosenName, bool isPack)
+    {
+        try
+        {
+            using var operation = DataOperationGate.EnterOperation();
 
             // 进度：按已收字节 / 总大小换算百分比
             var total = row.File.Size > 0 ? row.File.Size : 0;
@@ -790,7 +818,7 @@ public partial class ModrinthDetailView : UserControl
                 progress, task.Token);
 
             // 整合包：下载完直接安装，不用再手动去「安装已有整合包」里选一次
-            if (_item.Hit.ProjectType == "modpack")
+            if (isPack)
             {
                 DownloadCenter.Report(task, "正在安装整合包…", 0);
 
@@ -809,18 +837,14 @@ public partial class ModrinthDetailView : UserControl
         }
         catch (OperationCanceledException)
         {
-            DownloadCenter.Complete(task, "已取消安装");
+            DownloadCenter.Cancelled(task, "已取消安装");
             _toast?.Invoke("已取消安装");
         }
         catch (Exception ex)
         {
             AppLog.Error(ex, "modrinth install");
-            DownloadCenter.Complete(task, "失败：" + ex.Message);
+            DownloadCenter.Fail(task, "失败：" + ex.Message);
             _toast?.Invoke("安装失败：" + ex.Message);
-        }
-        finally
-        {
-            _installing = false;
         }
     }
 

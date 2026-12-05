@@ -119,6 +119,7 @@ public static class ExternalSourceService
         try
         {
             var source = System.IO.Path.Combine(root, "versions", version);
+            using var operation = DataOperationGate.EnterOperation();
             var sourceJson = System.IO.Path.Combine(source, version + ".json");
 
             if (!File.Exists(sourceJson))

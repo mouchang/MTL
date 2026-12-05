@@ -101,6 +101,7 @@ public sealed class VersionInstaller
         string? instanceName = null, CancellationToken cancellationToken = default, bool initializeGameOptions = true)
     {
         // 最多两个项目同时进行，第三个开始排队（进度里会显示排队位次）
+        using var operation = DataOperationGate.EnterOperation();
         using var slot = await InstallGate.EnterAsync(progress, cancellationToken);
 
         GamePaths.EnsureCreated();

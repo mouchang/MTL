@@ -731,6 +731,7 @@ public static class ResourceService
         string? fileName, IProgress<DownloadProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        using var operation = ModUpdateService.EnterMutation(targetDirectory);
         Directory.CreateDirectory(targetDirectory);
 
         var target = Path.Combine(targetDirectory, string.IsNullOrWhiteSpace(fileName)

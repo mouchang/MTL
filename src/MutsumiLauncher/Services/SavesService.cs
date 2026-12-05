@@ -109,6 +109,7 @@ public static class SavesService
     public static async Task<SaveBackup> BackupAsync(string backupsDir, SaveWorld world,
         IProgress<double>? progress = null, CancellationToken token = default)
     {
+        using var operation = DataOperationGate.EnterOperation();
         var targetDir = BackupDirFor(backupsDir, world.Folder);
         var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
         var target = UniquePath(Path.Combine(targetDir, stamp + ".zip"));
@@ -229,6 +230,7 @@ public static class SavesService
     /// </summary>
     public static void Restore(SaveBackup backup, string worldDir)
     {
+        using var operation = DataOperationGate.EnterOperation();
         var parent = Path.GetDirectoryName(worldDir)
                      ?? throw new InvalidDataException("存档目录不合法");
 
@@ -284,11 +286,13 @@ public static class SavesService
 
     public static void DeleteBackup(SaveBackup backup)
     {
+        using var operation = DataOperationGate.EnterOperation();
         if (File.Exists(backup.Path)) File.Delete(backup.Path);
     }
 
     public static void DeleteWorld(SaveWorld world)
     {
+        using var operation = DataOperationGate.EnterOperation();
         if (Directory.Exists(world.Directory)) Directory.Delete(world.Directory, recursive: true);
     }
 

@@ -4,13 +4,16 @@ using System.Windows;
 
 namespace MutsumiLauncher.Services;
 
+public enum DownloadTaskState { Running, Cancelling, Succeeded, Failed, Cancelled }
+
 /// <summary>一个下载任务（版本 / 加载器 / Mod 文件）。</summary>
 public sealed class DownloadTask : INotifyPropertyChanged
 {
     private double _percent;
     private string _status = "准备中…";
     private string _speedText = string.Empty;
-    private bool _isDone;
+    private DownloadTaskState _state;
+    private int _retryClaimed;
 
     public string Id { get; } = Guid.NewGuid().ToString("N");
 
@@ -60,18 +63,20 @@ public sealed class DownloadTask : INotifyPropertyChanged
         }
     }
 
-    public bool IsDone
+    public DownloadTaskState State
     {
-        get => _isDone;
-        set
+        get => _state;
+        internal set
         {
-            if (_isDone == value) return;
-            _isDone = value;
+            if (_state == value) return;
+            _state = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(State)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDone)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CancelVisibility)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RetryVisibility)));
         }
     }
+    public bool IsDone => State is DownloadTaskState.Succeeded or DownloadTaskState.Failed or DownloadTaskState.Cancelled;
 
     /// <summary>取消下载/安装。</summary>
     public CancellationTokenSource Cancellation { get; } = new();
@@ -79,12 +84,21 @@ public sealed class DownloadTask : INotifyPropertyChanged
     public CancellationToken Token => Cancellation.Token;
 
     /// <summary>取消后可以重新执行的动作（由调用方设置）。</summary>
-    public Action? RetryAction { get; set; }
+    private Func<Task>? _retryAction;
+    public Func<Task>? RetryAction
+    {
+        get => _retryAction;
+        set { _retryAction = value; NotifyRetry(); }
+    }
+    internal bool ClaimRetry() => Interlocked.CompareExchange(ref _retryClaimed, 1, 0) == 0;
+    internal void ReleaseRetry() { Interlocked.Exchange(ref _retryClaimed, 0); NotifyRetry(); }
+    internal void NotifyRetry() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RetryVisibility)));
 
-    public Visibility CancelVisibility => _isDone ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility CancelVisibility => State == DownloadTaskState.Running ? Visibility.Visible : Visibility.Collapsed;
 
     public Visibility RetryVisibility =>
-        _isDone && RetryAction is not null ? Visibility.Visible : Visibility.Collapsed;
+        (State is DownloadTaskState.Failed or DownloadTaskState.Cancelled) && RetryAction is not null
+        && Volatile.Read(ref _retryClaimed) == 0 ? Visibility.Visible : Visibility.Collapsed;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 }
@@ -115,8 +129,13 @@ public static class DownloadCenter
     {
         try
         {
-            task.Cancellation.Cancel();
+            if (task.State != DownloadTaskState.Running) return;
+            task.State = DownloadTaskState.Cancelling;
             task.Status = "正在取消…";
+            task.SpeedText = string.Empty;
+            task.SpeedMb = 0;
+            task.Cancellation.Cancel();
+            Changed?.Invoke();
         }
         catch (Exception ex)
         {
@@ -124,20 +143,24 @@ public static class DownloadCenter
         }
     }
 
-    public static void Retry(DownloadTask task)
+    public static async Task RetryAsync(DownloadTask task)
     {
         var action = task.RetryAction;
-        if (action is null) return;
+        if (action is null || task.State is not (DownloadTaskState.Failed or DownloadTaskState.Cancelled)
+            || !task.ClaimRetry()) return;
+        task.NotifyRetry();
 
         try
         {
-            action();
+            await action();
+            task.RetryAction = null; // 后续重试应使用新尝试的任务，不重复激活旧记录
         }
         catch (Exception ex)
         {
             AppLog.Error(ex, "retry download task");
             task.Status = "重试失败：" + ex.Message;
         }
+        finally { task.ReleaseRetry(); }
     }
 
     /// <summary>
@@ -179,6 +202,7 @@ public static class DownloadCenter
 
     public static void Report(DownloadTask task, string message, double? percent = null, long bytes = 0)
     {
+        if (task.State != DownloadTaskState.Running) return; // 忽略取消/完成后排队的旧进度回调
         task.Status = message;
         if (percent is not null) task.Percent = Math.Clamp(percent.Value, 0, 100);
 
@@ -237,11 +261,19 @@ public static class DownloadCenter
     }
 
     public static void Complete(DownloadTask task, string message)
+        => Finish(task, DownloadTaskState.Succeeded, message);
+
+    public static void Fail(DownloadTask task, string message) => Finish(task, DownloadTaskState.Failed, message);
+    public static void Cancelled(DownloadTask task, string message = "已取消") => Finish(task, DownloadTaskState.Cancelled, message);
+
+    private static void Finish(DownloadTask task, DownloadTaskState state, string message)
     {
+        if (task.IsDone) return;
         task.Status = message;
-        task.Percent = 100;
+        if (state == DownloadTaskState.Succeeded) task.Percent = 100;
         task.SpeedText = string.Empty;
-        task.IsDone = true;
+        task.SpeedMb = 0;
+        task.State = state;
         SpeedSamples.Remove(task.Id);
         Changed?.Invoke();
     }

@@ -23,6 +23,7 @@ public static class ModpackExporter
     public static async Task<string> ExportAsync(ExportOptions options, string targetPath,
         IProgress<string>? progress = null, CancellationToken cancellationToken = default)
     {
+        using var operation = DataOperationGate.EnterOperation();
         var instanceDir = InstanceService.DirFor(options.Instance);
         if (!Directory.Exists(instanceDir))
             throw new InvalidOperationException($"实例「{options.Instance}」不存在。");

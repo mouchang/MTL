@@ -22,6 +22,8 @@ public partial class VersionDetailView : UserControl
     private readonly List<Button> _fabricApiChips = [];
     private ModrinthVersion? _selectedFabricApi;
     private bool _fabricApiLoaded;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> InstallLocks =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<Button>> _chips = new(StringComparer.Ordinal);
 
     public VersionDetailView()
@@ -452,14 +454,32 @@ public partial class VersionDetailView : UserControl
             }
         }
 
+        await InstallVersionAsync(_entry, instanceName, _selectedLoader, _selectedLoaderVersion,
+            _selectedFabricApi is null ? null : System.Text.Json.JsonSerializer.Deserialize<ModrinthVersion>(
+                System.Text.Json.JsonSerializer.Serialize(_selectedFabricApi)), new Dictionary<string, OptiFineBuild>(_optiFineBuilds));
+    }
+
+    private async Task InstallVersionAsync(VersionEntry _entry, string instanceName, string? _selectedLoader,
+        string? _selectedLoaderVersion, ModrinthVersion? _selectedFabricApi,
+        Dictionary<string, OptiFineBuild> _optiFineBuilds)
+    {
         var title = string.IsNullOrEmpty(_selectedLoaderVersion)
             ? $"安装 {_entry.Name}"
             : $"安装 {_entry.Name} + {LoaderName(_selectedLoader!)} {_selectedLoaderVersion}";
         var task = DownloadCenter.Begin(title);
-        task.RetryAction = () => StartDownload_Click(StartButton, new RoutedEventArgs());
+        task.RetryAction = () => InstallVersionAsync(_entry, instanceName, _selectedLoader, _selectedLoaderVersion,
+            _selectedFabricApi, _optiFineBuilds);
+        SemaphoreSlim? installLock = null;
+        var ownsLock = false;
 
         try
         {
+            using var operation = DataOperationGate.EnterOperation();
+            SafePaths.FileName(instanceName);
+            installLock = InstallLocks.GetOrAdd(Path.GetFullPath(InstanceService.DirFor(instanceName)), _ => new SemaphoreSlim(1, 1));
+            if (!installLock.Wait(0)) throw new InvalidOperationException("同一实例已有安装任务，请等待完成后重试。");
+            ownsLock = true;
+            if (string.IsNullOrWhiteSpace(_entry.Url)) throw new InvalidOperationException("版本下载地址为空。");
             var progress = CreateProgress(task);
 
             if (!string.IsNullOrEmpty(_selectedLoaderVersion))
@@ -548,7 +568,7 @@ public partial class VersionDetailView : UserControl
         }
         catch (OperationCanceledException)
         {
-            DownloadCenter.Complete(task, "已取消");
+            DownloadCenter.Cancelled(task);
             _toast?.Invoke("已取消安装");
         }
         catch (Exception ex)
@@ -560,11 +580,12 @@ public partial class VersionDetailView : UserControl
                 && !reason.Contains(ex.InnerException.Message, StringComparison.Ordinal))
                 reason += "（" + ex.InnerException.Message + "）";
 
-            DownloadCenter.Complete(task, "失败：" + reason);
+            DownloadCenter.Fail(task, "失败：" + reason);
             _toast?.Invoke("安装失败：" + reason);
         }
         finally
         {
+            if (ownsLock) installLock!.Release();
             StartButton.IsEnabled = true;
         }
     }

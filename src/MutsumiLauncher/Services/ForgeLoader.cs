@@ -115,6 +115,7 @@ public sealed class ForgeLoader
         CancellationToken cancellationToken = default, string? baseVersionId = null)
     {
         // 临时目录放在游戏目录里，不再往 C 盘的 %TEMP% 写
+        using var operation = DataOperationGate.EnterOperation();
         Directory.CreateDirectory(GamePaths.TempDir);
         var temp = Path.Combine(GamePaths.TempDir, "loader-" + Guid.NewGuid().ToString("N"));
         var vanillaId = baseVersionId ?? gameVersion;

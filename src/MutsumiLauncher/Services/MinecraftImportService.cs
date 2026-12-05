@@ -46,14 +46,26 @@ public static class MinecraftImportService
     public static async Task<Result> ImportAsync(string root, IReadOnlyCollection<string> versions,
         Options options, IProgress<Progress>? progress = null,
         CancellationToken cancellationToken = default)
+        => await ImportCoreAsync(root, versions, options, GamePaths.VersionsDir,
+            GamePaths.LibrariesDir, GamePaths.AssetsDir, progress, cancellationToken);
+
+    internal static async Task<Result> ImportCoreAsync(string root, IReadOnlyCollection<string> versions,
+        Options options, string versionsDir, string librariesDir, string assetsDir,
+        IProgress<Progress>? progress, CancellationToken cancellationToken)
     {
+        using var operation = DataOperationGate.EnterOperation();
+        // 整个 .minecraft 还可能有未勾选版本、存档、截图等；不能仅凭版本导入成功删除它。
+        if (options.DeleteWholeSource)
+            throw new InvalidOperationException("为保护未导入的存档和其它文件，不再自动删除整个源 .minecraft；请验证后自行清理。");
+        if (options.DeleteSourceVersions && !options.CopySharedFiles)
+            throw new InvalidOperationException("删除源版本前必须同时复制并校验共享依赖。");
+        if (new[] { versionsDir, librariesDir, assetsDir }.Any(target => PathMigrator.Overlaps(root, target)))
+            throw new InvalidDataException("源 .minecraft 不能与目标目录相同或互相包含。");
         var imported = new List<string>();
         var failed = new List<(string, string)>();
         long totalBytes = 0;
 
-        Directory.CreateDirectory(GamePaths.VersionsDir);
-        Directory.CreateDirectory(GamePaths.LibrariesDir);
-        Directory.CreateDirectory(GamePaths.AssetsDir);
+        Directory.CreateDirectory(versionsDir);
 
         var index = 0;
 
@@ -68,8 +80,9 @@ public static class MinecraftImportService
 
             try
             {
-                var source = Path.Combine(root, "versions", version);
-                var target = Path.Combine(GamePaths.VersionsDir, version);
+                SafePaths.FileName(version);
+                var source = SafePaths.ResolveFile(root, "versions/" + version);
+                var target = SafePaths.ResolveFile(versionsDir, version);
 
                 if (!Directory.Exists(source))
                 {
@@ -84,30 +97,18 @@ public static class MinecraftImportService
                 }
 
                 var copy = await Task.Run(
-                    () => PathMigrator.CopyDirectory(source, target), cancellationToken);
+                    () => PathMigrator.CopyDirectory(source, target, cancellationToken: cancellationToken), cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
 
                 if (!copy.Ok)
                 {
                     failed.Add((version, copy.Error ?? "复制失败"));
-                    TryDelete(target);
                     continue;
                 }
 
                 totalBytes += copy.Bytes;
                 imported.Add(version);
 
-                // 复制成功才删源版本
-                if (options.DeleteSourceVersions)
-                {
-                    try
-                    {
-                        SafeDelete(source);
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLog.Error(ex, "delete imported source " + version);
-                    }
-                }
             }
             catch (OperationCanceledException)
             {
@@ -123,21 +124,32 @@ public static class MinecraftImportService
         if (options.CopySharedFiles && imported.Count > 0)
         {
             progress?.Report(new Progress("补齐 libraries / assets…", 92));
-            await Task.Run(() => CopyShared(root, cancellationToken), cancellationToken);
+            foreach (var (sub, target) in new[] { ("libraries", librariesDir), ("assets", assetsDir) })
+            {
+                var source = SafePaths.ResolveFile(root, sub);
+                if (!Directory.Exists(source)) continue;
+                var copy = await Task.Run(() => PathMigrator.CopyDirectory(source, target,
+                    cancellationToken: cancellationToken), cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!copy.Ok) failed.Add((sub, copy.Error ?? "共享文件复制失败"));
+            }
         }
 
-        if (options.DeleteWholeSource && options.DeleteSourceVersions && failed.Count == 0)
+        // 所有复制结束后才清理明确选中的源版本；任何失败或取消都保留源。
+        if (options.DeleteSourceVersions && failed.Count == 0)
         {
-            progress?.Report(new Progress("删除源 .minecraft…", 98));
-
-            try
+            foreach (var version in imported)
             {
-                SafeDelete(root);
-                AppLog.Info("import: removed source " + root);
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error(ex, "delete entire source");
+                cancellationToken.ThrowIfCancellationRequested();
+                var source = SafePaths.ResolveFile(root, "versions/" + version);
+                var target = SafePaths.ResolveFile(versionsDir, version);
+                // 删除前再校验一遍，源有改动则保留，不覆盖已导入内容。
+                var verified = await Task.Run(() => PathMigrator.CopyDirectory(source, target,
+                    cancellationToken: cancellationToken), cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!verified.Ok) { failed.Add((version, "源已变化，未删除：" + verified.Error)); break; }
+                try { SafeDelete(source); }
+                catch (Exception ex) { failed.Add((version, "导入成功但源清理失败：" + ex.Message)); break; }
             }
         }
 
@@ -145,57 +157,12 @@ public static class MinecraftImportService
         return new Result(imported, failed, totalBytes);
     }
 
-    /// <summary>只补本地缺的文件，已存在的跳过（按相对路径 + 大小判断）。</summary>
-    private static void CopyShared(string root, CancellationToken cancellationToken)
-    {
-        foreach (var (sub, targetRoot) in new[]
-                 {
-                     ("libraries", GamePaths.LibrariesDir),
-                     ("assets", GamePaths.AssetsDir),
-                 })
-        {
-            var sourceRoot = Path.Combine(root, sub);
-            if (!Directory.Exists(sourceRoot)) continue;
-
-            foreach (var file in Directory.EnumerateFiles(sourceRoot, "*", SearchOption.AllDirectories))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var relative = Path.GetRelativePath(sourceRoot, file);
-                var target = Path.Combine(targetRoot, relative);
-
-                try
-                {
-                    if (File.Exists(target) && new FileInfo(target).Length == new FileInfo(file).Length)
-                        continue;
-
-                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                    File.Copy(file, target, overwrite: true);
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Error(ex, "copy shared " + relative);
-                }
-            }
-        }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path)) SafeDelete(path);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "cleanup " + path);
-        }
-    }
-
     /// <summary>逐项删除，遇到联接只删链接（和引用模块同一套安全逻辑）。</summary>
     private static void SafeDelete(string dir)
     {
         if (!Directory.Exists(dir)) return;
+        if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("源目录已变成链接，停止清理。");
 
         foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
         {
@@ -215,6 +182,7 @@ public static class MinecraftImportService
             catch (Exception ex)
             {
                 AppLog.Error(ex, "delete " + entry);
+                throw;
             }
         }
 
