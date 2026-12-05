@@ -118,7 +118,8 @@ public static class ExternalSourceService
 
         try
         {
-            var source = System.IO.Path.Combine(root, "versions", version);
+            SafePaths.FileName(version);
+            var source = SafePaths.ResolveFile(root, "versions/" + version);
             using var operation = DataOperationGate.EnterOperation();
             var sourceJson = System.IO.Path.Combine(source, version + ".json");
 
@@ -152,7 +153,8 @@ public static class ExternalSourceService
 
             while (!string.IsNullOrWhiteSpace(parent))
             {
-                var localDir = System.IO.Path.Combine(GamePaths.VersionsDir, parent);
+                SafePaths.FileName(parent);
+                var localDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, parent);
 
                 if (!Directory.Exists(localDir))
                 {
@@ -260,7 +262,7 @@ public static class ExternalSourceService
             // 清理我们补进来的父版本（json 是我们复制的；jar 是链接）
             foreach (var ancestor in marker?.CreatedAncestors ?? [])
             {
-                var ancestorDir = System.IO.Path.Combine(GamePaths.VersionsDir, ancestor);
+                var ancestorDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, ancestor);
                 if (!Directory.Exists(ancestorDir)) continue;
 
                 // 还有别的实例依赖它就不删
@@ -319,6 +321,7 @@ public static class ExternalSourceService
     public static string? ResolveLibrary(string instance, string relativePath)
     {
         if (string.IsNullOrWhiteSpace(relativePath)) return null;
+        SafePaths.ValidateRelative(relativePath);
 
         var local = System.IO.Path.Combine(GamePaths.LibrariesDir, relativePath);
         if (File.Exists(local)) return local;
@@ -350,6 +353,8 @@ public static class ExternalSourceService
     /// <summary>客户端 jar：本地实例目录 → 外部版本目录 → 继承链（本地 / 外部）。</summary>
     public static string? ResolveClientJar(string instance, string instanceDir, string? inheritsFrom)
     {
+        SafePaths.FileName(instance);
+        if (!string.IsNullOrWhiteSpace(inheritsFrom)) SafePaths.FileName(inheritsFrom);
         var reference = GetReference(instance);
 
         var candidates = new List<string>
@@ -359,6 +364,7 @@ public static class ExternalSourceService
 
         if (reference is not null)
         {
+            SafePaths.FileName(reference.Version);
             candidates.Add(System.IO.Path.Combine(reference.Root, "versions", reference.Version,
                 reference.Version + ".jar"));
         }
@@ -560,9 +566,13 @@ public static class ExternalSourceService
         try
         {
             var path = System.IO.Path.Combine(dir, MarkerName);
-            return File.Exists(path)
-                ? JsonSerializer.Deserialize<ReferenceMarker>(File.ReadAllText(path))
-                : null;
+            var marker = File.Exists(path) ? JsonSerializer.Deserialize<ReferenceMarker>(File.ReadAllText(path)) : null;
+            if (marker is not null)
+            {
+                SafePaths.FileName(marker.Version);
+                foreach (var ancestor in marker.CreatedAncestors ?? []) SafePaths.FileName(ancestor);
+            }
+            return marker;
         }
         catch
         {

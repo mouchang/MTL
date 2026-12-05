@@ -116,10 +116,13 @@ public sealed class ForgeLoader
     {
         // 临时目录放在游戏目录里，不再往 C 盘的 %TEMP% 写
         using var operation = DataOperationGate.EnterOperation();
+        SafePaths.FileName(gameVersion);
+        SafePaths.FileName(loaderVersion);
+        if (!string.IsNullOrWhiteSpace(instanceName)) SafePaths.FileName(instanceName.Trim());
         Directory.CreateDirectory(GamePaths.TempDir);
         var temp = Path.Combine(GamePaths.TempDir, "loader-" + Guid.NewGuid().ToString("N"));
         var vanillaId = baseVersionId ?? gameVersion;
-        var vanillaDir = Path.Combine(GamePaths.VersionsDir, vanillaId);
+        var vanillaDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, vanillaId);
         using var sourceInstance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, vanillaDir);
         using var targetInstance = string.IsNullOrWhiteSpace(instanceName) ? null :
             InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, InstanceService.DirFor(instanceName.Trim()));
@@ -201,7 +204,7 @@ public sealed class ForgeLoader
             var id = Path.GetFileName(produced[0]);
             var finalName = string.IsNullOrWhiteSpace(instanceName) ? id : instanceName.Trim();
             using var finalInstance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, InstanceService.DirFor(finalName));
-            var finalDir = Path.Combine(GamePaths.VersionsDir, finalName);
+            var finalDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, finalName);
             CopyDirectory(produced[0], finalDir);
 
             if (!finalName.Equals(id, StringComparison.OrdinalIgnoreCase))

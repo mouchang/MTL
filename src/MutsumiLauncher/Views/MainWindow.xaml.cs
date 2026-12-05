@@ -487,9 +487,9 @@ public partial class MainWindow : Window
 
             var go = MessageDialog.Show(this, "整理游戏目录",
                 $"检测到旧版目录结构：\n{GamePaths.Root}\versions …\n\n" +
-                $"整理后这些内容会移动到 .minecraft 子目录里（共 {files} 个文件，" +
+                $"整理后这些内容会复制到 .minecraft 子目录里（共 {files} 个文件，" +
                 $"{PathMigrator.FormatSize(bytes)}），和主流启动器的目录一致。\n\n" +
-                "整理过程中请不要关闭启动器；失败会自动回滚。",
+                "需要额外磁盘空间。原始目录会保留，不会自动删除；冲突不覆盖。整理过程中请勿修改文件或关闭启动器。",
                 "开始整理", "以后再说");
 
             if (!go) return;
@@ -504,7 +504,7 @@ public partial class MainWindow : Window
                 return;
             }
 
-            ShowToast("目录整理完成，重启启动器后生效");
+            ShowToast("目录整理完成，原始目录已保留，请确认使用正常后自行清理");
         }
         catch (Exception ex)
         {

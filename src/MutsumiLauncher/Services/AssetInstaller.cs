@@ -33,7 +33,7 @@ public static class AssetInstaller
     {
         var indexDir = Path.Combine(GamePaths.AssetsDir, "indexes");
         Directory.CreateDirectory(indexDir);
-        var indexPath = Path.Combine(indexDir, $"{index.Id}.json");
+        var indexPath = SafePaths.ResolveFile(indexDir, SafePaths.FileName(index.Id) + ".json");
 
         if (!FileIntegrity.Matches(indexPath, index.Sha1))
         {
@@ -49,6 +49,9 @@ public static class AssetInstaller
             .Select(g => g.First())
             .ToList();
         if (objects is null || objects.Count == 0) return;
+
+        // 完整预检后才启动并行下载，不能先写合法条目再发现危险路径。
+        foreach (var obj in objects) ManifestPaths.AssetObject(GamePaths.AssetsDir, obj.Hash);
 
         var total = objects.Count;
         var done = 0;
@@ -95,5 +98,5 @@ public static class AssetInstaller
     }
 
     private static string ObjectPath(string hash)
-        => Path.Combine(GamePaths.AssetsDir, "objects", hash[..2], hash);
+        => ManifestPaths.AssetObject(GamePaths.AssetsDir, hash);
 }

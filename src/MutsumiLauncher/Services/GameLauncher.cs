@@ -117,7 +117,7 @@ public sealed class GameLauncher
     {
         LogRedactor.Register(options.AccessToken);
         using var operation = DataOperationGate.EnterOperation();
-        var versionDir = Path.Combine(GamePaths.VersionsDir, id);
+        var versionDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, id);
         var plannedGameDir = options.VersionIsolation || ExternalSourceService.IsReference(id) ? versionDir : GamePaths.Root;
         var reference = ExternalSourceService.GetReference(id);
         using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Running, versionDir,
@@ -133,6 +133,8 @@ public sealed class GameLauncher
 
         if (!string.IsNullOrWhiteSpace(detail.InheritsFrom))
             detail = MergeInherited(detail, detail.InheritsFrom);
+
+        ManifestPaths.ValidateVersion(detail, GamePaths.LibrariesDir, GamePaths.AssetsDir);
 
         // 引用实例：先修一遍 mods / saves 等目录联接（之前建残或外部目录后加的都能补上）
         var isReference = ExternalSourceService.GetReference(id) is not null;
@@ -157,7 +159,7 @@ public sealed class GameLauncher
         foreach (var artifact in AllowedLibraries(detail).SelectMany(NativeClassifiers))
         {
             var path = ExternalSourceService.ResolveLibrary(id, artifact.Path!)
-                       ?? Path.Combine(GamePaths.LibrariesDir, artifact.Path!);
+                       ?? SafePaths.ResolveFile(GamePaths.LibrariesDir, artifact.Path!);
 
             if (File.Exists(path)) ExtractNatives(path, nativesDir);
         }
@@ -328,7 +330,8 @@ public sealed class GameLauncher
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var target = Path.Combine(GamePaths.LibrariesDir, relative);
+            var target = SafePaths.ResolveFile(GamePaths.LibrariesDir, relative);
+            SafePaths.ResolveFile(GamePaths.LibrariesDir, relative + ".part");
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
 
             var urls = new List<string>();
@@ -385,7 +388,7 @@ public sealed class GameLauncher
         {
             // 引用实例：本地没有就去外部 .minecraft 的 libraries 找
             var resolved = ExternalSourceService.ResolveLibrary(instance, path!)
-                           ?? Path.Combine(GamePaths.LibrariesDir, path!);
+                           ?? SafePaths.ResolveFile(GamePaths.LibrariesDir, path!);
 
             if (File.Exists(resolved)) entries.Add(resolved);
             else missing.Add(path!);
@@ -395,7 +398,7 @@ public sealed class GameLauncher
     }
 
     /// <summary>没有 downloads.artifact 的库（Fabric/NeoForge 常见）按 maven 坐标推导路径。</summary>
-    private static string? MavenPathFromName(string name)
+    internal static string? MavenPathFromName(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
 
@@ -415,13 +418,16 @@ public sealed class GameLauncher
         var version = parts[2];
         var classifier = parts.Length > 3 ? "-" + parts[3] : string.Empty;
 
-        return $"{group}/{artifact}/{version}/{artifact}-{version}{classifier}.{extension}";
+        var path = $"{group}/{artifact}/{version}/{artifact}-{version}{classifier}.{extension}";
+        SafePaths.ValidateRelative(path);
+        return path;
     }
 
     /// <summary>Fabric/Forge 等 profile 通过 inheritsFrom 继承原版，这里合并成一份可启动的版本。</summary>
     private static VersionDetail MergeInherited(VersionDetail child, string parentId)
     {
-        var parentJson = Path.Combine(GamePaths.VersionsDir, parentId, $"{parentId}.json");
+        var parentDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, parentId);
+        var parentJson = SafePaths.ResolveFile(parentDir, $"{parentId}.json");
         if (!File.Exists(parentJson))
             throw new InvalidOperationException($"缺少基础版本 {parentId}，请先安装它。");
 
@@ -772,7 +778,7 @@ public sealed class GameLauncher
             {
                 if (!entry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) continue;
 
-                var target = Path.Combine(nativesDir, entry.Name);
+                var target = SafePaths.ResolveFile(nativesDir, SafePaths.FileName(entry.Name));
                 entry.ExtractToFile(target, overwrite: true);
             }
         }

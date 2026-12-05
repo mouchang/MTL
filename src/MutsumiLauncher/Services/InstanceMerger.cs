@@ -13,14 +13,16 @@ public static class InstanceMerger
 {
     internal static void CloneVanilla(string vanillaDirectory, string vanillaId, string targetDirectory, string instanceName)
     {
+        SafePaths.FileName(vanillaId);
+        SafePaths.FileName(instanceName);
         var profile = JsonNode.Parse(File.ReadAllText(Path.Combine(vanillaDirectory, vanillaId + ".json"))) as JsonObject
                       ?? throw new InvalidDataException("原版 JSON 解析失败。");
         profile["id"] = instanceName;
         profile["mtlBaseVersion"] = vanillaId;
         profile.Remove("jar");
         Directory.CreateDirectory(targetDirectory);
-        File.WriteAllText(Path.Combine(targetDirectory, instanceName + ".json"), profile.ToJsonString());
-        File.Copy(Path.Combine(vanillaDirectory, vanillaId + ".jar"), Path.Combine(targetDirectory, instanceName + ".jar"));
+        AtomicFile.WriteText(SafePaths.ResolveFile(targetDirectory, instanceName + ".json"), profile.ToJsonString());
+        File.Copy(Path.Combine(vanillaDirectory, vanillaId + ".jar"), SafePaths.ResolveFile(targetDirectory, instanceName + ".jar"));
     }
 
     /// <param name="useLoaderJar">
@@ -29,9 +31,9 @@ public static class InstanceMerger
     public static string Merge(string vanillaId, string loaderId, string instanceName,
         IProgress<InstallProgress>? progress = null, bool useLoaderJar = false)
     {
-        var vanillaDir = Path.Combine(GamePaths.VersionsDir, vanillaId);
-        var loaderDir = Path.Combine(GamePaths.VersionsDir, loaderId);
-        var targetDir = Path.Combine(GamePaths.VersionsDir, instanceName);
+        var vanillaDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, vanillaId);
+        var loaderDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, loaderId);
+        var targetDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, instanceName);
 
         var vanillaJsonPath = Path.Combine(vanillaDir, $"{vanillaId}.json");
         var loaderJsonPath = Path.Combine(loaderDir, $"{loaderId}.json");
@@ -86,7 +88,7 @@ public static class InstanceMerger
             }
         }
 
-        File.WriteAllText(Path.Combine(targetDir, $"{instanceName}.json"),
+        AtomicFile.WriteText(SafePaths.ResolveFile(targetDir, $"{instanceName}.json"),
             vanilla.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
         // 实例 jar：加载器可能产出打过补丁的客户端 jar（OptiFine），否则用原版 jar
@@ -97,7 +99,7 @@ public static class InstanceMerger
 
         if (File.Exists(sourceJar))
         {
-            var targetJar = Path.Combine(targetDir, $"{instanceName}.jar");
+            var targetJar = SafePaths.ResolveFile(targetDir, $"{instanceName}.jar");
             if (!File.Exists(targetJar) || new FileInfo(targetJar).Length != new FileInfo(sourceJar).Length)
                 File.Copy(sourceJar, targetJar, overwrite: true);
         }

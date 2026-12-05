@@ -74,6 +74,7 @@ public static class AppPaths
             else File.Delete(configPath);
             throw;
         }
+        ConfigurationStore.Snapshot(configPath, json);
     }
 
     private static string Resolve()

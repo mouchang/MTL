@@ -21,7 +21,7 @@ public sealed class InstanceSettings
     public static string Dir => Path.Combine(GamePaths.Root, "instances");
 
     public static string FileFor(string version)
-        => Path.Combine(Dir, SafeName(version) + ".json");
+        => SafePaths.ResolveFile(Dir, SafePaths.FileName(version) + ".json");
 
     public string EffectiveJavaPath
         => JavaPath ?? AppConfig.Current.JavaPath;
@@ -42,33 +42,19 @@ public sealed class InstanceSettings
 
     public static InstanceSettings Load(string version)
     {
-        try
-        {
-            var path = FileFor(version);
-            if (File.Exists(path))
-            {
-                var loaded = JsonSerializer.Deserialize<InstanceSettings>(File.ReadAllText(path));
-                if (loaded is not null) return loaded;
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "load instance settings");
-        }
-
-        return new InstanceSettings();
+        return ConfigurationStore.Load<InstanceSettings>(FileFor(version), _ => { }, AppConfig.ConfirmRecovery);
     }
 
     public void Save(string version)
     {
         try
         {
-            Directory.CreateDirectory(Dir);
-            File.WriteAllText(FileFor(version), JsonSerializer.Serialize(this, JsonOptions));
+            ConfigurationStore.Write(FileFor(version), JsonSerializer.Serialize(this, JsonOptions));
         }
         catch (Exception ex)
         {
             AppLog.Error(ex, "save instance settings");
+            throw new ConfigurationPersistenceException("实例设置未保存：" + ex.Message, ex);
         }
     }
 
@@ -78,10 +64,12 @@ public sealed class InstanceSettings
         {
             var path = FileFor(version);
             if (File.Exists(path)) File.Delete(path);
+            File.Delete(ConfigurationStore.RecoveryPath(path));
         }
         catch (Exception ex)
         {
             AppLog.Error(ex, "delete instance settings");
+            throw new ConfigurationPersistenceException("实例设置删除未完成：" + ex.Message, ex);
         }
     }
 
@@ -90,14 +78,27 @@ public sealed class InstanceSettings
         try
         {
             var from = FileFor(oldName);
-            if (File.Exists(from)) File.Move(from, FileFor(newName), overwrite: true);
+            var to = FileFor(newName);
+            if (File.Exists(to) || File.Exists(ConfigurationStore.RecoveryPath(to)))
+                throw new IOException("目标实例已有设置，未覆盖。");
+            var moved = false;
+            try
+            {
+                if (File.Exists(from)) { File.Move(from, to); moved = true; }
+                if (File.Exists(ConfigurationStore.RecoveryPath(from)))
+                    File.Move(ConfigurationStore.RecoveryPath(from), ConfigurationStore.RecoveryPath(to));
+            }
+            catch
+            {
+                if (moved) File.Move(to, from);
+                throw;
+            }
         }
         catch (Exception ex)
         {
             AppLog.Error(ex, "rename instance settings");
+            throw new ConfigurationPersistenceException("实例设置改名未完成：" + ex.Message, ex);
         }
     }
 
-    private static string SafeName(string name)
-        => string.Concat(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
 }

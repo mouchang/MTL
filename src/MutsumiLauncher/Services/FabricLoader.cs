@@ -73,13 +73,13 @@ public sealed class FabricLoader
         var id = string.IsNullOrWhiteSpace(instanceName)
             ? $"fabric-loader-{loaderVersion}-{gameVersion}"
             : instanceName.Trim();
-        var versionDir = Path.Combine(GamePaths.VersionsDir, id);
+        var versionDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, id);
         using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, versionDir);
         Directory.CreateDirectory(versionDir);
-        await File.WriteAllTextAsync(Path.Combine(versionDir, $"{id}.json"), json, cancellationToken);
-
         var detail = JsonSerializer.Deserialize<VersionDetail>(json)
-                     ?? throw new InvalidOperationException("Fabric 配置解析失败");
+                      ?? throw new InvalidOperationException("Fabric 配置解析失败");
+        ManifestPaths.ValidateVersion(detail, GamePaths.LibrariesDir, GamePaths.AssetsDir);
+        await File.WriteAllTextAsync(SafePaths.ResolveFile(versionDir, $"{id}.json"), json, cancellationToken);
 
         var libraries = detail.Libraries;
         var jobs = new List<(IReadOnlyList<DownloadEndpoint> Endpoints, string Target)>();
@@ -89,7 +89,8 @@ public sealed class FabricLoader
             var path = MavenPath(library.Name);
             if (path is null) continue;
 
-            var target = Path.Combine(GamePaths.LibrariesDir, path);
+            var target = SafePaths.ResolveFile(GamePaths.LibrariesDir, path);
+            SafePaths.ResolveFile(GamePaths.LibrariesDir, path + ".part");
             if (File.Exists(target)) continue;
 
             var baseUrl = string.IsNullOrWhiteSpace(library.Url)

@@ -33,7 +33,7 @@ public sealed class InstanceInfo
 /// <summary>实例（versions/&lt;name&gt;）的读取、重命名、删除和文件夹打开。</summary>
 public static class InstanceService
 {
-    public static string DirFor(string name) => Path.Combine(GamePaths.VersionsDir, name);
+    public static string DirFor(string name) => Path.Combine(GamePaths.VersionsDir, SafePaths.FileName(name));
 
     /// <summary>版本隔离时游戏目录就是实例目录，否则是游戏根目录；引用实例强制隔离。</summary>
     public static string GameDirFor(string name)
@@ -269,43 +269,11 @@ public static class InstanceService
             // 目录不存在 / 无权限时仍然尝试打开
         }
 
-        // 1) cmd start：和打开网页同一套做法，最稳
+        // 不把用户选择的目录拼进 cmd.exe 或 explorer 参数。
         try
         {
-            Process.Start(new ProcessStartInfo("cmd.exe", $"/c start \"\" \"{path}\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = Environment.SystemDirectory,
-            })?.Dispose();
-
-            AppLog.Info($"open folder via cmd: {path}");
-            return null;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "open folder via cmd");
-        }
-
-        // 2) 直接拉 explorer
-        try
-        {
-            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"")
-            {
-                UseShellExecute = true,
-            })?.Dispose();
-
-            AppLog.Info($"open folder via explorer: {path}");
-            return null;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "open folder via explorer");
-        }
-
-        // 3) ShellExecute 目录
-        try
-        {
+            path = Path.GetFullPath(path);
+            if (!Directory.Exists(path)) return "目录不存在。";
             Process.Start(new ProcessStartInfo
             {
                 FileName = path,

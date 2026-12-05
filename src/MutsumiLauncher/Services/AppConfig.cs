@@ -123,38 +123,28 @@ public sealed class AppConfig
 
     public static AppConfig Load()
     {
-        try
-        {
-            if (File.Exists(ConfigPath))
-            {
-                var json = File.ReadAllText(ConfigPath);
-                var config = JsonSerializer.Deserialize<AppConfig>(json);
-                if (config is not null)
-                {
-                    // 老配置默认是 direct，用户没手动选过就迁移到「自动」
-                    if (!config.NetworkModeChosen
-                        && config.NetworkMode.Equals("direct", StringComparison.OrdinalIgnoreCase))
-                    {
-                        config.NetworkMode = "auto";
-                    }
+        var config = ConfigurationStore.Load<AppConfig>(ConfigPath, Validate, ConfirmRecovery);
+        if (!config.NetworkModeChosen && config.NetworkMode.Equals("direct", StringComparison.OrdinalIgnoreCase))
+            config.NetworkMode = "auto";
+        config.Save();
+        return config;
+    }
 
-                    // 同步迁移旧明文令牌，不生成含明文的备份文件。
-                    config.Save();
-                    return config;
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "load config");
-        }
+    internal static Func<string, bool>? ConfirmRecovery { get; set; }
 
-        return new AppConfig();
+    internal static void Validate(AppConfig config)
+    {
+        // JSON 可以显式把非空属性设为 null；拒绝而不是在后续初始化中崩溃/覆写。
+        foreach (var property in typeof(AppConfig).GetProperties().Where(p => p.CanWrite && !p.PropertyType.IsValueType))
+            if (property.GetValue(config) is null) throw new InvalidDataException("配置字段不能为空：" + property.Name);
+        if (config.Accounts.Any(a => a is null || a.Name is null || a.Type is null || a.Uuid is null
+            || a.AccessToken is null || a.RefreshToken is null || a.ExpiresAt is null))
+            throw new InvalidDataException("账号配置不完整。");
     }
 
     public void Save()
     {
-        TrySave(out _);
+        if (!TrySave(out var error)) throw new ConfigurationPersistenceException("配置未保存：" + error);
     }
 
     public bool TrySave(out string? error)
@@ -164,6 +154,7 @@ public sealed class AppConfig
             try
             {
                 // 先序列化：DPAPI 失败时不修改旧配置，绝不回退为明文。
+                Validate(this);
                 var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
                 WriteSnapshot(ConfigPath, PendingDataRoot is null ? null : Path.Combine(PendingDataRoot, "config.json"), json);
                 error = null;
@@ -193,5 +184,7 @@ public sealed class AppConfig
             }
             throw;
         }
+        ConfigurationStore.Snapshot(activePath, json);
+        if (pendingPath is not null) ConfigurationStore.Snapshot(pendingPath, json);
     }
 }

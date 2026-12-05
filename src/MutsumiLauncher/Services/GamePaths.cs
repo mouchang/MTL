@@ -80,6 +80,13 @@ public static class GamePaths
         Root = Resolve();
     }
 
+    // 仅在已提交布局配置、仍持有迁移独占租约时使用，不重新解析待生效目录。
+    internal static void CommitLayoutMigration()
+    {
+        _layout = 2;
+        NeedsLayoutMigration = false;
+    }
+
     private static string Resolve()
     {
         var custom = Environment.GetEnvironmentVariable("MTL_GAME_DIR");
@@ -103,11 +110,19 @@ public static class GamePaths
     }
 
     /// <summary>
-    /// 判断布局：.minecraft\versions 存在 = 新；只有 versions = 旧（并标记待迁移）；
+    /// 判断布局：旧 versions 有内容且未提交 LayoutVersion=2 时保持旧布局；否则优先 .minecraft。
     /// 都没有 = 新（首次使用，目录按需创建）。
     /// </summary>
     private static int DetectLayout(string root)
     {
+        var legacy = Path.Combine(root, "versions");
+        // 暂存/切换失败可能留下 .minecraft，不能仅因目录存在就切换到未提交布局。
+        if (AppConfig.Current.LayoutVersion != 2 && Directory.Exists(legacy)
+            && Directory.EnumerateFileSystemEntries(legacy).Any())
+        {
+            NeedsLayoutMigration = true;
+            return 1;
+        }
         var modern = Path.Combine(root, ".minecraft", "versions");
         if (Directory.Exists(modern))
         {
@@ -115,7 +130,6 @@ public static class GamePaths
             return 2;
         }
 
-        var legacy = Path.Combine(root, "versions");
         if (Directory.Exists(legacy) && Directory.EnumerateFileSystemEntries(legacy).Any())
         {
             NeedsLayoutMigration = true;

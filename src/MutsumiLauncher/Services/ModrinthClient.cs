@@ -367,7 +367,7 @@ public sealed class ModrinthClient
     {
         Directory.CreateDirectory(targetDirectory);
 
-        var target = Path.Combine(targetDirectory, fileName);
+        var target = ManifestPaths.DownloadFile(targetDirectory, fileName);
         var endpoints = DownloadSources.ModFile(url);
 
         await DownloadEngine.DownloadAsync(endpoints, target, sha1, size, null, cancellationToken);

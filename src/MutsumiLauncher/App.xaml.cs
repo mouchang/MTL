@@ -16,13 +16,22 @@ public partial class App : Application
             WriteStartupError(args.ExceptionObject as Exception);
 
         DispatcherUnhandledException += (_, args) =>
-            WriteStartupError(args.Exception);
+        {
+            if (args.Exception is ConfigurationPersistenceException)
+            {
+                MessageBox.Show(args.Exception.Message, "配置操作失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                args.Handled = true;
+            }
+            else WriteStartupError(args.Exception);
+        };
     }
 
     protected override void OnStartup(StartupEventArgs e)
     {
         try
         {
+            AppConfig.ConfirmRecovery = message => Dispatcher.Invoke(() =>
+                MessageBox.Show(message, "恢复配置", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes);
             _singleInstance = new Mutex(true, "MutsumiLauncher.SingleInstance", out var isFirst);
             if (!isFirst)
             {

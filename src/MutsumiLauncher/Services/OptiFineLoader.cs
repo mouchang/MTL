@@ -63,7 +63,9 @@ public sealed class OptiFineLoader
         CancellationToken cancellationToken = default)
     {
         using var operation = DataOperationGate.EnterOperation();
-        var vanillaDir = Path.Combine(GamePaths.VersionsDir, gameVersion);
+        var vanillaDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, gameVersion);
+        SafePaths.FileName(build.FileName);
+        if (!string.IsNullOrWhiteSpace(instanceName)) SafePaths.FileName(instanceName.Trim());
         using var sourceInstance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, vanillaDir);
         using var targetInstance = string.IsNullOrWhiteSpace(instanceName) ? null :
             InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, InstanceService.DirFor(instanceName.Trim()));
@@ -75,7 +77,7 @@ public sealed class OptiFineLoader
         Directory.CreateDirectory(GamePaths.TempDir);
         var temp = Path.Combine(GamePaths.TempDir, "optifine-" + Guid.NewGuid().ToString("N"));
         var minecraft = Path.Combine(temp, ".minecraft");
-        var installer = Path.Combine(minecraft, build.FileName);
+        var installer = ManifestPaths.DownloadFile(minecraft, build.FileName);
 
         try
         {
@@ -116,7 +118,7 @@ public sealed class OptiFineLoader
 
             var finalName = string.IsNullOrWhiteSpace(instanceName) ? producedId : instanceName.Trim();
             using var finalInstance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, InstanceService.DirFor(finalName));
-            var finalDir = Path.Combine(GamePaths.VersionsDir, finalName);
+            var finalDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, finalName);
             CopyDirectory(producedDir, finalDir);
             RenameVersion(finalDir, producedId, finalName);
 

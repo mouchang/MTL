@@ -1,156 +1,143 @@
 using System.IO;
+using System.Security.Cryptography;
 
 namespace MutsumiLauncher.Services;
 
-/// <summary>
-/// 目录布局迁移：把旧版扁平的 game\versions|libraries|assets 收进 game\.minecraft\。
-/// 先改名（同盘瞬间完成），跨盘才复制；校验通过才写 LayoutVersion，失败原样退回。
-/// </summary>
+/// <summary>旧布局迁移：完整暂存和校验后切换；源目录始终保留，冲突不覆盖。</summary>
 public static class LayoutMigrator
 {
     public sealed record Result(bool Ok, string? Error);
-
     private static readonly string[] Shared = ["versions", "libraries", "assets"];
 
-    /// <summary>迁移需要多少东西（给确认框显示）。</summary>
     public static (int Files, long Bytes) Measure()
     {
         long bytes = 0;
         var files = 0;
-
         foreach (var name in Shared)
         {
-            var dir = Path.Combine(GamePaths.Root, name);
-            if (!Directory.Exists(dir)) continue;
-
-            var (count, size) = PathMigrator.Measure(dir);
+            var (count, size) = PathMigrator.Measure(Path.Combine(GamePaths.Root, name));
             files += count;
             bytes += size;
         }
-
         return (files, bytes);
     }
 
-    /// <summary>执行迁移。失败时把已经搬过去的目录搬回来，保证还能用旧布局启动。</summary>
     public static Result Migrate(Action<string>? progress = null)
     {
-        var root = GamePaths.Root;
-        var target = Path.Combine(root, ".minecraft");
+        var config = AppConfig.Current;
+        var previous = config.LayoutVersion;
+        var result = MigrateCore(GamePaths.Root, () =>
+        {
+            config.LayoutVersion = 2;
+            try { config.Save(); }
+            catch { config.LayoutVersion = previous; throw; }
+            GamePaths.CommitLayoutMigration();
+        }, progress);
+        return result;
+    }
 
-        var moved = new List<(string From, string To)>();
-
+    internal static Result MigrateCore(string root, Action commit, Action<string>? progress = null)
+    {
+        string? staging = null;
+        var installed = new List<string>();
+        var displaced = new List<string>();
+        var snapshots = new Dictionary<string, Dictionary<string, string>>();
+        IDisposable? migration = null;
         try
         {
-            using var migration = DataOperationGate.EnterMigration();
-            Directory.CreateDirectory(target);
-
+            migration = DataOperationGate.EnterMigration();
+            var target = SafePaths.ResolveFile(root, ".minecraft");
+            staging = SafePaths.ResolveFile(root, ".mtl-layout-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(staging);
             foreach (var name in Shared)
             {
-                var source = Path.Combine(root, name);
-                if (!Directory.Exists(source)) continue;
-
-                var destination = Path.Combine(target, name);
-
-                progress?.Invoke($"正在整理 {name}…");
-
-                // 目标已存在：合并进去（少见，通常是用户手动动过）
-                if (Directory.Exists(destination))
+                var source = SafePaths.ResolveFile(root, name);
+                var destination = SafePaths.ResolveFile(target, name);
+                var staged = SafePaths.ResolveFile(staging, "new/" + name);
+                if (File.Exists(source) || File.Exists(destination))
+                    throw new IOException("迁移目录被同名文件占用：" + name);
+                // 先复制目标，再合并源；不同内容同名文件由校验复制拒绝，不覆盖任何一边。
+                foreach (var input in new[] { destination, source })
                 {
-                    if (!MergeInto(source, destination, progress))
-                        return Rollback(moved, "目标目录已存在，合并失败");
-                    continue;
+                    if (!Directory.Exists(input)) continue;
+                    snapshots[input] = Snapshot(input);
+                    progress?.Invoke($"正在复制并校验 {name}…");
+                    var copy = PathMigrator.CopyDirectory(input, staged, progress);
+                    if (!copy.Ok) throw new IOException(copy.Error);
                 }
-
-                try
-                {
-                    Directory.Move(source, destination);
-                }
-                catch (IOException)
-                {
-                    // 跨盘：复制后删源
-                    var copy = PathMigrator.CopyDirectory(source, destination, progress);
-                    if (!copy.Ok) return Rollback(moved, copy.Error);
-
-                    var (sourceCount, _) = PathMigrator.Measure(source);
-                    var (targetCount, _) = PathMigrator.Measure(destination);
-
-                    if (sourceCount != targetCount)
-                        return Rollback(moved, $"{name} 复制后文件数不一致");
-
-                    Directory.Delete(source, recursive: true);
-                }
-
-                moved.Add((source, destination));
             }
 
-            Directory.CreateDirectory(GamePaths.ModpacksDownloadsDir);
-            Directory.CreateDirectory(GamePaths.ModpacksExportsDir);
+            // 复制后、提交前复核全部输入，包括之前已复制的目录；外部写入则拒绝切换。
+            foreach (var (input, before) in snapshots)
+            {
+                var after = Snapshot(input);
+                if (before.Count != after.Count || before.Any(pair => !after.TryGetValue(pair.Key, out var hash) || hash != pair.Value))
+                    throw new IOException("迁移期间目录发生变化，请停止游戏及外部文件操作后重试：" + input);
+            }
 
-            AppConfig.Current.LayoutVersion = 2;
-            AppConfig.Current.Save();
-
-            GamePaths.Reload();
-            progress?.Invoke("整理完成");
-
+            Directory.CreateDirectory(target);
+            Directory.CreateDirectory(Path.Combine(staging, "old"));
+            foreach (var name in Shared)
+            {
+                var staged = SafePaths.ResolveFile(staging, "new/" + name);
+                if (!Directory.Exists(staged)) continue;
+                var destination = SafePaths.ResolveFile(target, name);
+                if (Directory.Exists(destination))
+                {
+                    Directory.Move(destination, Path.Combine(staging, "old", name));
+                    displaced.Add(name);
+                }
+                Directory.Move(staged, destination);
+                installed.Add(name);
+            }
+            commit();
+            // 不删除源，也保留被替换的目标副本；失败/断电后均有明确的人工恢复入口。
+            AppLog.Info($"layout migration complete; 原始目录保留于 {root}；目标旧副本：{staging}");
             return new Result(true, null);
         }
         catch (Exception ex)
         {
-            return Rollback(moved, ex.Message);
+            var errors = new List<string>();
+            if (staging is not null)
+            {
+                foreach (var name in installed.AsEnumerable().Reverse())
+                {
+                    try { Directory.Move(SafePaths.ResolveFile(root, ".minecraft/" + name), SafePaths.ResolveFile(staging, "new/" + name)); }
+                    catch (Exception rollback) { errors.Add(rollback.Message); }
+                }
+                foreach (var name in displaced.AsEnumerable().Reverse())
+                {
+                    try { Directory.Move(SafePaths.ResolveFile(staging, "old/" + name), SafePaths.ResolveFile(root, ".minecraft/" + name)); }
+                    catch (Exception rollback) { errors.Add(rollback.Message); }
+                }
+            }
+            var error = ex.Message + (staging is null ? "" : $"\n源目录未删除；暂存/恢复目录：{staging}")
+                        + (errors.Count == 0 ? "" : "\n回滚未完成：" + string.Join("；", errors));
+            AppLog.Error(ex, "layout migration");
+            return new Result(false, error);
         }
+        finally { migration?.Dispose(); }
     }
 
-    private static Result Rollback(List<(string From, string To)> moved, string? error)
+    private static Dictionary<string, string> Snapshot(string root)
     {
-        error ??= "未知错误";
-        AppLog.Error(new InvalidOperationException(error), "layout migration");
-
-        foreach (var (from, to) in Enumerable.Reverse(moved))
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        void Scan(string directory)
         {
-            try
+            SafePaths.ResolveFile(root, Path.GetRelativePath(root, directory) == "." ? ".mtl-probe" : Path.GetRelativePath(root, directory));
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
             {
-                if (Directory.Exists(from)) continue;
-                if (!Directory.Exists(to)) continue;
-
-                Directory.Move(to, from);
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error(ex, "layout rollback");
+                var relative = Path.GetRelativePath(root, entry);
+                SafePaths.ResolveFile(root, relative);
+                if (Directory.Exists(entry)) { result.Add(relative + "/", "directory"); Scan(entry); }
+                else
+                {
+                    using var stream = new FileStream(entry, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    result.Add(relative, Convert.ToHexString(SHA256.HashData(stream)));
+                }
             }
         }
-
-        return new Result(false, error);
-    }
-
-    private static bool MergeInto(string source, string target, Action<string>? progress)
-    {
-        try
-        {
-            foreach (var entry in Directory.EnumerateDirectories(source))
-            {
-                var name = Path.GetFileName(entry);
-                var destination = Path.Combine(target, name);
-
-                if (Directory.Exists(destination)) continue;
-
-                Directory.Move(entry, destination);
-                progress?.Invoke($"合并 {name}…");
-            }
-
-            foreach (var file in Directory.EnumerateFiles(source))
-            {
-                var destination = Path.Combine(target, Path.GetFileName(file));
-                if (!File.Exists(destination)) File.Move(file, destination);
-            }
-
-            Directory.Delete(source, recursive: true);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "merge into .minecraft");
-            return false;
-        }
+        Scan(root);
+        return result;
     }
 }

@@ -110,23 +110,26 @@ public sealed class VersionInstaller
         LocalFileIndex.Invalidate();
 
         var name = string.IsNullOrWhiteSpace(instanceName) ? id : instanceName.Trim();
-        var versionDir = Path.Combine(GamePaths.VersionsDir, name);
+        SafePaths.FileName(id);
+        var versionDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, name);
         using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, versionDir);
         Directory.CreateDirectory(versionDir);
 
         progress?.Report(new InstallProgress(1, $"获取 {id} 的版本信息…"));
         var json = await FetchVersionJsonAsync(id, versionUrl, cancellationToken);
         var detail = JsonSerializer.Deserialize<VersionDetail>(json)
-                     ?? throw new InvalidOperationException("版本 JSON 解析失败");
+                      ?? throw new InvalidOperationException("版本 JSON 解析失败");
 
-        await File.WriteAllTextAsync(Path.Combine(versionDir, $"{name}.json"), json, cancellationToken);
+        ManifestPaths.ValidateVersion(detail, GamePaths.LibrariesDir, GamePaths.AssetsDir);
+
+        await File.WriteAllTextAsync(SafePaths.ResolveFile(versionDir, $"{name}.json"), json, cancellationToken);
         AppLog.Info($"install {id} -> {name}: json saved, {detail.Libraries.Count} libraries");
 
         var transferred = 0L;
 
         if (detail.Downloads.TryGetValue("client", out var client) && client.Url is not null)
         {
-            var jarPath = Path.Combine(versionDir, $"{name}.jar");
+            var jarPath = ManifestPaths.DownloadFile(versionDir, $"{name}.jar");
 
             if (FileIntegrity.Matches(jarPath, client.Sha1, client.Size))
             {
@@ -169,7 +172,8 @@ public sealed class VersionInstaller
 
         var libraryTasks = artifacts.Select(async artifact =>
         {
-            var target = Path.Combine(GamePaths.LibrariesDir, artifact.Path!);
+            var target = SafePaths.ResolveFile(GamePaths.LibrariesDir, artifact.Path!);
+            SafePaths.ResolveFile(GamePaths.LibrariesDir, artifact.Path! + ".part");
 
             // 大小对不上或哈希不匹配就当没下载过（原版库不大，校验成本可以接受）
             if (FileIntegrity.Matches(target, artifact.Sha1, artifact.Size)) return;

@@ -734,7 +734,7 @@ public static class ResourceService
         using var operation = ModUpdateService.EnterMutation(targetDirectory);
         Directory.CreateDirectory(targetDirectory);
 
-        var target = Path.Combine(targetDirectory, string.IsNullOrWhiteSpace(fileName)
+        var target = ManifestPaths.DownloadFile(targetDirectory, string.IsNullOrWhiteSpace(fileName)
             ? file.Filename
             : fileName);
         var endpoints = DownloadSources.ModFile(file.Url);
