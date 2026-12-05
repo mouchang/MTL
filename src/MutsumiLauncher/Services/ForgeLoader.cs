@@ -131,6 +131,7 @@ public sealed class ForgeLoader
             throw new InvalidOperationException($"请先安装原版 {gameVersion}");
 
         Directory.CreateDirectory(temp);
+        var preserveTemp = false;
 
         try
         {
@@ -138,16 +139,8 @@ public sealed class ForgeLoader
 
             // 1. 临时游戏目录
             var tempVanilla = Path.Combine(temp, "versions", gameVersion);
-            CopyDirectory(vanillaDir, tempVanilla);
-            if (vanillaId != gameVersion)
-            {
-                File.Move(Path.Combine(tempVanilla, vanillaId + ".json"), Path.Combine(tempVanilla, gameVersion + ".json"));
-                File.Move(Path.Combine(tempVanilla, vanillaId + ".jar"), Path.Combine(tempVanilla, gameVersion + ".jar"));
-                var profilePath = Path.Combine(tempVanilla, gameVersion + ".json");
-                var profile = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(profilePath))!.AsObject();
-                profile["id"] = gameVersion;
-                File.WriteAllText(profilePath, profile.ToJsonString());
-            }
+            InstallationTransaction.CopyTree(vanillaDir, tempVanilla, cancellationToken);
+            InstallationTransaction.RenameProfile(tempVanilla, vanillaId, gameVersion);
             await File.WriteAllTextAsync(Path.Combine(temp, "launcher_profiles.json"),
                 "{\"profiles\":{},\"settings\":{},\"version\":\"3\"}", cancellationToken);
 
@@ -170,6 +163,7 @@ public sealed class ForgeLoader
                     await DownloadAsync(NeoForgeInstallerUrl(NeoForgeCdnBase, loaderVersion), installer,
                         cancellationToken);
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
                     AppLog.Error(ex, "neoforge cdn installer");
@@ -181,7 +175,7 @@ public sealed class ForgeLoader
             }
 
             // 3. 选 Java
-            var java = await PickJavaAsync(gameVersion);
+            var java = await JavaSelector.PickAsync(gameVersion, cancellationToken, detail: JsonSerializer.Deserialize<VersionDetail>(File.ReadAllText(vanillaJson)));
             if (java is null) throw new InvalidOperationException("没有可用的 Java 运行时");
 
             // 4. 运行安装器
@@ -204,36 +198,27 @@ public sealed class ForgeLoader
             var id = Path.GetFileName(produced[0]);
             var finalName = string.IsNullOrWhiteSpace(instanceName) ? id : instanceName.Trim();
             using var finalInstance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, InstanceService.DirFor(finalName));
-            var finalDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, finalName);
-            CopyDirectory(produced[0], finalDir);
-
-            if (!finalName.Equals(id, StringComparison.OrdinalIgnoreCase))
-            {
-                var oldJson = Path.Combine(finalDir, $"{id}.json");
-                var newJson = Path.Combine(finalDir, $"{finalName}.json");
-                if (File.Exists(oldJson))
-                {
-                    var text = await File.ReadAllTextAsync(oldJson, cancellationToken);
-                    File.Delete(oldJson);
-                    File.WriteAllText(newJson, text.Replace($"\"id\": \"{id}\"", $"\"id\": \"{finalName}\""));
-                }
-
-                id = finalName;
-            }
+            using var transaction = new InstallationTransaction(GamePaths.VersionsDir, finalName);
+            InstallationTransaction.CopyTree(produced[0], transaction.DirectoryPath, cancellationToken);
+            InstallationTransaction.RenameProfile(transaction.DirectoryPath, id, finalName);
+            ManifestPaths.ValidateVersion(JsonSerializer.Deserialize<VersionDetail>(File.ReadAllText(Path.Combine(transaction.DirectoryPath, finalName + ".json")))!, GamePaths.LibrariesDir, GamePaths.AssetsDir);
 
             var tempLibraries = Path.Combine(temp, "libraries");
             if (Directory.Exists(tempLibraries))
-                CopyDirectory(tempLibraries, GamePaths.LibrariesDir);
+                InstallationTransaction.CopyTree(tempLibraries, GamePaths.LibrariesDir, cancellationToken, shared: true);
+            transaction.Commit(cancellationToken);
+            id = finalName;
 
             progress?.Report(new InstallProgress(100, $"已安装 {id}"));
             AppLog.Info($"{(kind == LoaderKind.Forge ? "forge" : "neoforge")} installed: {id}");
             return id;
         }
+        catch (ProcessCleanupException) { preserveTemp = true; throw; }
         finally
         {
             try
             {
-                Directory.Delete(temp, true);
+                if (!preserveTemp) Directory.Delete(temp, true);
             }
             catch
             {
@@ -272,9 +257,6 @@ public sealed class ForgeLoader
         startInfo.ArgumentList.Add("--installClient");
         startInfo.ArgumentList.Add(workingDir);
 
-        using var process = new Process { StartInfo = startInfo };
-        var output = new StringBuilder();
-
         // 安装器会一行行打印 Downloading / Extracting，拿它当进度源：
         // 每行推进一点，进度条就不会一直停在 20% 不动
         var lines = 0;
@@ -282,8 +264,6 @@ public sealed class ForgeLoader
         void OnLine(string? line)
         {
             if (line is null) return;
-
-            output.AppendLine(line);
 
             if (!line.Contains("Downloading", StringComparison.OrdinalIgnoreCase)
                 && !line.Contains("Extracting", StringComparison.OrdinalIgnoreCase)
@@ -296,29 +276,22 @@ public sealed class ForgeLoader
             progress?.Report(new InstallProgress(percent, $"安装 Forge（已处理 {lines} 个文件）…"));
         }
 
-        process.OutputDataReceived += (_, e) => OnLine(e.Data);
-        process.ErrorDataReceived += (_, e) => OnLine(e.Data);
+        var result = await InstallerProcess.RunAsync(startInfo, TimeSpan.FromMinutes(20), cancellationToken, OnLine);
 
-        process.Start();
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-
-        await process.WaitForExitAsync(cancellationToken);
-
-        if (process.ExitCode != 0)
+        if (result.ExitCode != 0)
         {
             // 安装器把真正的下载错误写进同目录的 installer.log，stdout 里只有崩溃摘要
             var logTail = await TryReadInstallerLogAsync(workingDir, cancellationToken);
-            var full = output.ToString();
+            var full = result.Output;
 
             // 完整输出进日志：崩溃报告常常把真正的异常夹在中间
             AppLog.Info("forge installer output:\n" + full + logTail);
 
             throw new InvalidOperationException(
-                $"安装器退出码 {process.ExitCode}：\n{Head(full)}{Tail(full)}{logTail}");
+                $"安装器退出码 {result.ExitCode}：\n{Head(full)}{Tail(full)}{logTail}");
         }
 
-        return output.ToString();
+        return result.Output;
     }
 
     /// <summary>安装器崩溃时把 installer.log 的尾部带上，省得再去翻临时目录。</summary>
@@ -339,9 +312,6 @@ public sealed class ForgeLoader
             return string.Empty;
         }
     }
-
-    private static Task<JavaRuntime?> PickJavaAsync(string gameVersion)
-        => JavaSelector.PickAsync(gameVersion);
 
     /// <summary>
     /// 把安装器 jar 内 JSON 里的 maven.neoforged.net 地址替换成 CDN，
@@ -434,23 +404,6 @@ public sealed class ForgeLoader
     private static async Task DownloadAsync(string url, string target, CancellationToken cancellationToken)
     {
         await DownloadEngine.DownloadAsync(new[] { url }, target, null, null, null, cancellationToken);
-    }
-
-    private static void CopyDirectory(string source, string target)
-    {
-        Directory.CreateDirectory(target);
-
-        foreach (var directory in Directory.GetDirectories(source, "*", SearchOption.AllDirectories))
-        {
-            Directory.CreateDirectory(directory.Replace(source, target, StringComparison.OrdinalIgnoreCase));
-        }
-
-        foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
-        {
-            var destination = file.Replace(source, target, StringComparison.OrdinalIgnoreCase);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(file, destination, overwrite: true);
-        }
     }
 
     /// <summary>输出开头若干行——真正的异常往往在最前面。</summary>

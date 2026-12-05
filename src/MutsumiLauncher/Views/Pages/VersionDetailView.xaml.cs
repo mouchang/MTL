@@ -486,17 +486,14 @@ public partial class VersionDetailView : UserControl
 
             if (!string.IsNullOrEmpty(_selectedLoaderVersion))
             {
-                var vanillaJson = Path.Combine(GamePaths.VersionsDir, _entry.Name, $"{_entry.Name}.json");
-                var vanillaWasMissing = !File.Exists(vanillaJson);
-
-                if (vanillaWasMissing)
-                {
-                    await new VersionInstaller().InstallAsync(_entry.Name, _entry.Url, progress,
-                        installAssets: false, cancellationToken: task.Token);
-                }
+                using var final = new InstallationTransaction(GamePaths.VersionsDir, instanceName);
+                using var workspace = new PackImportTransaction(GamePaths.VersionsDir, InstanceSettings.Dir);
+                var baseId = workspace.ReserveTemporaryVersion();
+                await new VersionInstaller().InstallAsync(_entry.Name, _entry.Url, progress,
+                    instanceName: baseId, cancellationToken: task.Token, initializeGameOptions: false);
 
                 // 加载器先装到临时版本目录，再参考 PCL-CE 的合并顺序合成一个完整实例
-                var tempLoaderId = "mtl-merge-" + Guid.NewGuid().ToString("N")[..8];
+                var tempLoaderId = workspace.ReserveTemporaryVersion();
                 string loaderId;
 
                 if (_selectedLoader == "optifine")
@@ -506,7 +503,7 @@ public partial class VersionDetailView : UserControl
 
                     // OptiFine 安装器会往临时 .minecraft 里写版本，再由 InstanceMerger 合并成实例
                     loaderId = await new OptiFineLoader().InstallAsync(_entry.Name, build,
-                        progress, tempLoaderId, task.Token);
+                        progress, tempLoaderId, task.Token, baseVersionId: baseId);
                 }
                 else if (_selectedLoader == "fabric")
                 {
@@ -517,25 +514,19 @@ public partial class VersionDetailView : UserControl
                 {
                     var kind = _selectedLoader == "forge" ? LoaderKind.Forge : LoaderKind.NeoForge;
                     loaderId = await new ForgeLoader().InstallAsync(kind, _entry.Name, _selectedLoaderVersion,
-                        progress, tempLoaderId, task.Token);
+                        progress, tempLoaderId, task.Token, baseVersionId: baseId);
                 }
 
-                var id = InstanceMerger.Merge(_entry.Name, loaderId, instanceName, progress,
-                    useLoaderJar: _selectedLoader == "optifine");
-
-                // 原版只是这次合并的临时依赖，合并完就删掉，避免版本列表里出现两个条目
-                if (vanillaWasMissing && !instanceName.Equals(_entry.Name, StringComparison.OrdinalIgnoreCase))
-                {
-                    try
-                    {
-                        var vanillaDir = Path.Combine(GamePaths.VersionsDir, _entry.Name);
-                        if (Directory.Exists(vanillaDir)) Directory.Delete(vanillaDir, recursive: true);
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLog.Error(ex, "delete temp vanilla");
-                    }
-                }
+                InstanceMerger.Merge(baseId, loaderId, workspace.Id, progress,
+                    useLoaderJar: _selectedLoader == "optifine", cancellationToken: task.Token);
+                InstallationTransaction.CopyTree(workspace.DirectoryPath, final.DirectoryPath, task.Token);
+                InstallationTransaction.RenameProfile(final.DirectoryPath, workspace.Id, instanceName);
+                var profilePath = Path.Combine(final.DirectoryPath, instanceName + ".json");
+                var profile = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(profilePath))!.AsObject();
+                profile["mtlBaseVersion"] = _entry.Name;
+                AtomicFile.WriteText(profilePath, profile.ToJsonString());
+                var id = instanceName;
+                string? sharedMods = null;
 
                 if (_selectedLoader == "fabric" && _selectedFabricApi is not null)
                 {
@@ -546,13 +537,24 @@ public partial class VersionDetailView : UserControl
                     {
                         DownloadCenter.Report(task, "下载 Fabric API…", 96);
 
-                        var modsDir = Path.Combine(InstanceService.GameDirFor(id), "mods");
+                        var isolated = InstanceSettings.Load(id).EffectiveIsolation;
+                        var modsDir = Path.Combine(isolated ? final.DirectoryPath : Path.Combine(final.DirectoryPath, ".mtl-shared"), "mods");
+                        if (!isolated) sharedMods = modsDir;
                         Directory.CreateDirectory(modsDir);
 
                         await _modrinth.DownloadAsync(file.Url, file.Filename, modsDir,
                             file.Hashes?.Sha1, file.Size > 0 ? file.Size : null, task.Token);
                     }
                 }
+
+                task.Token.ThrowIfCancellationRequested();
+                if (sharedMods is not null)
+                {
+                    InstallationTransaction.CopyTree(sharedMods, Path.Combine(GamePaths.Root, "mods"), task.Token, shared: true);
+                    Directory.Delete(Path.GetDirectoryName(sharedMods)!, true); // 仅本次创建的暂存附件。
+                }
+                GameOptions.EnsureLanguage(InstanceSettings.Load(id).EffectiveIsolation ? final.DirectoryPath : GamePaths.Root);
+                final.Commit(task.Token);
 
                 if (Status(_selectedLoader!) is { } status) status.Text = "已安装";
                 DownloadCenter.Complete(task, $"已安装 {id}");

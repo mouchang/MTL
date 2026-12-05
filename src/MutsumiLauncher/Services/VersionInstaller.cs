@@ -100,27 +100,43 @@ public sealed class VersionInstaller
         IProgress<InstallProgress>? progress = null, bool installAssets = true,
         string? instanceName = null, CancellationToken cancellationToken = default, bool initializeGameOptions = true)
     {
+        using var operation = DataOperationGate.EnterOperation();
+        cancellationToken.ThrowIfCancellationRequested();
+        GamePaths.EnsureCreated();
+        LocalFileIndex.Invalidate();
+        await InstallCoreAsync(GamePaths.Root, GamePaths.VersionsDir, GamePaths.LibrariesDir, GamePaths.AssetsDir,
+            id, versionUrl, progress, installAssets, instanceName, cancellationToken,
+            FetchVersionJsonAsync,
+            (endpoints, target, hash, size, token, onBytes) => DownloadAsync(endpoints, target, hash, size, token, onBytes),
+            initializeGameOptions ? (name, directory) => GameOptions.EnsureLanguage(InstanceSettings.Load(name).EffectiveIsolation ? directory : GamePaths.Root) : null);
+    }
+
+    internal static async Task InstallCoreAsync(string root, string versions, string libraries, string assets,
+        string id, string versionUrl, IProgress<InstallProgress>? progress, bool installAssets, string? instanceName,
+        CancellationToken cancellationToken, Func<string, string, CancellationToken, Task<string>> fetch,
+        Func<IReadOnlyList<DownloadEndpoint>, string, string?, long?, CancellationToken, Action<long>?, Task> download,
+        Action<string, string>? initialize = null,
+        Func<string, string?, CancellationToken, Task<IReadOnlyList<DownloadEndpoint>>>? sources = null)
+    {
         // 最多两个项目同时进行，第三个开始排队（进度里会显示排队位次）
         using var operation = DataOperationGate.EnterOperation();
         using var slot = await InstallGate.EnterAsync(progress, cancellationToken);
 
-        GamePaths.EnsureCreated();
-
-        // 每次安装重新扫一遍本地文件，才能复用刚才装好的 jar / 库
-        LocalFileIndex.Invalidate();
-
         var name = string.IsNullOrWhiteSpace(instanceName) ? id : instanceName.Trim();
         SafePaths.FileName(id);
-        var versionDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, name);
+        var versionDir = ManifestPaths.VersionDirectory(versions, name);
         using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, versionDir);
-        Directory.CreateDirectory(versionDir);
+        using var transaction = new InstallationTransaction(versions, name);
+        versionDir = transaction.DirectoryPath;
 
         progress?.Report(new InstallProgress(1, $"获取 {id} 的版本信息…"));
-        var json = await FetchVersionJsonAsync(id, versionUrl, cancellationToken);
+        var json = await fetch(id, versionUrl, cancellationToken);
         var detail = JsonSerializer.Deserialize<VersionDetail>(json)
                       ?? throw new InvalidOperationException("版本 JSON 解析失败");
 
-        ManifestPaths.ValidateVersion(detail, GamePaths.LibrariesDir, GamePaths.AssetsDir);
+        ManifestPaths.ValidateVersion(detail, libraries, assets);
+        if (!detail.Downloads.TryGetValue("client", out var declaredClient) || string.IsNullOrWhiteSpace(declaredClient.Url))
+            throw new InvalidDataException("原版清单缺少客户端下载。");
 
         await File.WriteAllTextAsync(SafePaths.ResolveFile(versionDir, $"{name}.json"), json, cancellationToken);
         AppLog.Info($"install {id} -> {name}: json saved, {detail.Libraries.Count} libraries");
@@ -140,12 +156,12 @@ public sealed class VersionInstaller
             else
             {
                 progress?.Report(new InstallProgress(6, "下载客户端 jar…"));
-                var clientEndpoints = await DownloadSources.ClientAsync(id, client.Url!,
-                    cancellationToken);
+                var clientEndpoints = await (sources is null ? DownloadSources.ClientAsync(id, client.Url!, cancellationToken)
+                    : sources(id, client.Url, cancellationToken));
                 var clientBase = transferred;
                 var lastClientReport = DateTime.UtcNow;
 
-                await DownloadAsync(clientEndpoints, jarPath,
+                await download(clientEndpoints, jarPath,
                     client.Sha1, client.Size > 0 ? client.Size : null, cancellationToken, chunk =>
                     {
                         if ((DateTime.UtcNow - lastClientReport).TotalMilliseconds < 180) return;
@@ -172,17 +188,17 @@ public sealed class VersionInstaller
 
         var libraryTasks = artifacts.Select(async artifact =>
         {
-            var target = SafePaths.ResolveFile(GamePaths.LibrariesDir, artifact.Path!);
-            SafePaths.ResolveFile(GamePaths.LibrariesDir, artifact.Path! + ".part");
+            var target = SafePaths.ResolveFile(libraries, artifact.Path!);
+            SafePaths.ResolveFile(libraries, artifact.Path! + ".part");
 
             // 大小对不上或哈希不匹配就当没下载过（原版库不大，校验成本可以接受）
             if (FileIntegrity.Matches(target, artifact.Sha1, artifact.Size)) return;
 
-            var endpoints = await DownloadSources.LibraryAsync(artifact.Url, artifact.Path,
-                cancellationToken);
+            var endpoints = await (sources is null ? DownloadSources.LibraryAsync(artifact.Url, artifact.Path, cancellationToken)
+                : sources(artifact.Path!, artifact.Url, cancellationToken));
 
             // 清单里已经给了大小，直接传给下载引擎，省掉一次 HEAD 探测
-            await DownloadAsync(endpoints, target, artifact.Sha1,
+            await download(endpoints, target, artifact.Sha1,
                 artifact.Size > 0 ? artifact.Size : null, cancellationToken, null);
 
             var done = Interlocked.Increment(ref completed);
@@ -202,14 +218,22 @@ public sealed class VersionInstaller
                     progress.Report(new InstallProgress(88 + p.Percent * 0.11, p.Message,
                         transferred + p.Bytes)));
 
-            await AssetInstaller.EnsureAsync(assetIndex, mapped, cancellationToken);
+            await AssetInstaller.EnsureCoreAsync(assets, assetIndex, mapped, cancellationToken,
+                async (endpoints, target, hash, size, token) => { await download(endpoints, target, hash, size, token, null); return target; },
+                DownloadSources.AssetAsync);
         }
 
+        if (!FileIntegrity.Matches(Path.Combine(versionDir, name + ".jar"), declaredClient.Sha1, declaredClient.Size > 0 ? declaredClient.Size : null))
+            throw new InvalidDataException("客户端 jar 未通过提交前校验。");
+        cancellationToken.ThrowIfCancellationRequested();
+        initialize?.Invoke(name, versionDir);
+        InstallationTransaction.RenameProfile(versionDir, name, name);
+        var installedProfile = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(versionDir, name + ".json")))!.AsObject();
+        installedProfile["mtlBaseVersion"] = id;
+        AtomicFile.WriteText(Path.Combine(versionDir, name + ".json"), installedProfile.ToJsonString());
+        transaction.Commit(cancellationToken);
         progress?.Report(new InstallProgress(100, "安装完成"));
         AppLog.Info($"install {id} -> {name}: done, {artifactCount} artifacts");
-
-        var gameDir = InstanceSettings.Load(name).EffectiveIsolation ? versionDir : GamePaths.Root;
-        if (initializeGameOptions) GameOptions.EnsureLanguage(gameDir);
     }
 
     private static async Task<string> FetchVersionJsonAsync(string id, string officialUrl,
@@ -224,6 +248,7 @@ public sealed class VersionInstaller
             {
                 return await Http.GetStringAsync(endpoint.Url, cancellationToken);
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 last = ex;

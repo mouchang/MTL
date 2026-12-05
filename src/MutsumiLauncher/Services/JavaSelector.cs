@@ -1,56 +1,52 @@
-using System.IO;
-
 namespace MutsumiLauncher.Services;
 
-/// <summary>按游戏版本挑一个合适的本机 Java（加载器安装器、原版启动共用同一套规则）。</summary>
+/// <summary>安装器与启动共用元数据优先的 Java 要求和选择规则。</summary>
 public static class JavaSelector
 {
-    /// <summary>挑一个能跑该游戏版本的 Java；本机没有时返回 null。</summary>
     public static async Task<JavaRuntime?> PickAsync(string gameVersion,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, VersionDetail? detail = null,
+        IProgress<InstallProgress>? progress = null, string? preferredPath = null)
     {
-        IReadOnlyList<JavaRuntime> runtimes;
-        try
+        cancellationToken.ThrowIfCancellationRequested();
+        var required = RequiredMajor(gameVersion, detail?.JavaVersion?.MajorVersion);
+        if (!string.IsNullOrWhiteSpace(preferredPath))
         {
-            runtimes = await JavaDetector.DetectAsync();
+            var preferred = await JavaDetector.ProbeAsync(preferredPath, "配置", cancellationToken, execute: true);
+            if (preferred is null || preferred.Major < required)
+                throw new InvalidOperationException($"配置的 Java 无法运行或低于所需 Java {required}，请更换或选择自动。");
+            return preferred;
         }
-        catch (Exception ex)
+        var runtimes = await JavaDetector.DetectAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        foreach (var candidate in runtimes.Where(r => r.Major >= required).OrderBy(r => r.Major))
         {
-            AppLog.Error(ex, "detect java");
-            return null;
+            var verified = await JavaDetector.ProbeAsync(candidate.ExecutablePath, candidate.Source, cancellationToken, execute: true);
+            if (verified?.Major >= required) return verified;
         }
-
-        if (runtimes.Count == 0) return null;
-
-        var required = RequiredMajor(gameVersion);
-        return runtimes.FirstOrDefault(runtime => runtime.Major == required)
-               ?? runtimes.Where(runtime => runtime.Major >= required)
-                   .OrderBy(runtime => runtime.Major)
-                   .FirstOrDefault()
-               ?? runtimes.OrderByDescending(runtime => runtime.Major).First();
+        return await JavaRuntimeService.EnsureAsync(required, progress, cancellationToken);
     }
 
-    /// <summary>游戏版本需要的 Java 主版本（1.17 → 16，1.18-1.20.4 → 17，1.20.5+ → 21）。</summary>
-    public static int RequiredMajor(string gameVersion)
+    internal static JavaRuntime? Select(IEnumerable<JavaRuntime> runtimes, int required)
+        => runtimes.Where(r => r.Major >= required).OrderBy(r => r.Major).FirstOrDefault();
+
+    public static int RequiredMajor(string gameVersion, int? declared = null)
     {
-        if (string.IsNullOrWhiteSpace(gameVersion)) return 21;
-
-        var text = gameVersion.Trim();
-
-        // 26.3 这类新版本号：统一按 21 处理
-        if (!text.StartsWith("1.", StringComparison.Ordinal))
-        {
-            return int.TryParse(text.Split('.')[0], out var modern) && modern >= 26 ? 21 : 21;
-        }
-
+        if (declared is > 0) return declared.Value;
+        var text = gameVersion?.Trim() ?? "";
         var parts = text.Split('.');
-        if (parts.Length >= 2 && int.TryParse(parts[1], out var minor))
+        if (parts.Length >= 2 && parts[0] == "1" && int.TryParse(parts[1], out var minor))
         {
             if (minor >= 21) return 21;
+            if (minor == 20)
+            {
+                if (parts.Length >= 3 && int.TryParse(parts[2], out var patch) && patch >= 5) return 21;
+                return 17;
+            }
             if (minor >= 18) return 17;
             if (minor == 17) return 16;
+            return 8;
         }
-
-        return 8;
+        // 快照/自定义名称没有可可靠推断的语义，优先由调用方提供元数据/真实基础版本。
+        return 21;
     }
 }

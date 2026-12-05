@@ -544,7 +544,7 @@ public static class ModpackImporter
                     neoforge!, Map(progress, 42, 60), tempLoaderId, cancellationToken, baseVersionId: baseId);
             }
 
-            installed = InstanceMerger.Merge(baseId, loaderId, instanceName, Map(progress, 60, 62));
+            installed = InstanceMerger.Merge(baseId, loaderId, instanceName, Map(progress, 60, 62), cancellationToken: cancellationToken);
         }
         else
         {

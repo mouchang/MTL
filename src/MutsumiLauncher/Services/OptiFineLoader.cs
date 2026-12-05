@@ -1,9 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
-using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace MutsumiLauncher.Services;
 
@@ -60,16 +58,17 @@ public sealed class OptiFineLoader
     /// <summary>安装 OptiFine，返回生成的版本 ID。基础原版必须已安装。</summary>
     public async Task<string> InstallAsync(string gameVersion, OptiFineBuild build,
         IProgress<InstallProgress>? progress = null, string? instanceName = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, string? baseVersionId = null)
     {
         using var operation = DataOperationGate.EnterOperation();
-        var vanillaDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, gameVersion);
+        var vanillaId = baseVersionId ?? gameVersion;
+        var vanillaDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, vanillaId);
         SafePaths.FileName(build.FileName);
         if (!string.IsNullOrWhiteSpace(instanceName)) SafePaths.FileName(instanceName.Trim());
         using var sourceInstance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, vanillaDir);
         using var targetInstance = string.IsNullOrWhiteSpace(instanceName) ? null :
             InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, InstanceService.DirFor(instanceName.Trim()));
-        var vanillaJson = Path.Combine(vanillaDir, $"{gameVersion}.json");
+        var vanillaJson = Path.Combine(vanillaDir, $"{vanillaId}.json");
         if (!File.Exists(vanillaJson))
             throw new InvalidOperationException($"请先安装原版 {gameVersion}");
 
@@ -78,20 +77,23 @@ public sealed class OptiFineLoader
         var temp = Path.Combine(GamePaths.TempDir, "optifine-" + Guid.NewGuid().ToString("N"));
         var minecraft = Path.Combine(temp, ".minecraft");
         var installer = ManifestPaths.DownloadFile(minecraft, build.FileName);
+        var preserveTemp = false;
 
         try
         {
             progress?.Report(new InstallProgress(3, "准备安装环境…"));
 
             // 安装器只认识 .minecraft 结构：版本目录 + launcher_profiles.json
-            CopyDirectory(vanillaDir, Path.Combine(minecraft, "versions", gameVersion));
+            var tempVanilla = Path.Combine(minecraft, "versions", gameVersion);
+            InstallationTransaction.CopyTree(vanillaDir, tempVanilla, cancellationToken);
+            InstallationTransaction.RenameProfile(tempVanilla, vanillaId, gameVersion);
             await File.WriteAllTextAsync(Path.Combine(minecraft, "launcher_profiles.json"),
                 "{\"profiles\":{},\"settings\":{},\"version\":\"3\"}", cancellationToken);
 
             progress?.Report(new InstallProgress(10, "下载 OptiFine 安装器…"));
             await DownloadInstallerAsync(gameVersion, build, installer, cancellationToken);
 
-            var java = await JavaSelector.PickAsync(gameVersion, cancellationToken);
+            var java = await JavaSelector.PickAsync(gameVersion, cancellationToken, detail: JsonSerializer.Deserialize<VersionDetail>(File.ReadAllText(vanillaJson)));
             if (java is null) throw new InvalidOperationException("没有可用的 Java 运行时");
 
             progress?.Report(new InstallProgress(25, "运行 OptiFine 安装器（打补丁中）…"));
@@ -114,23 +116,26 @@ public sealed class OptiFineLoader
 
             progress?.Report(new InstallProgress(80, "复制 OptiFine 依赖…"));
             var libraries = Path.Combine(minecraft, "libraries");
-            if (Directory.Exists(libraries)) CopyDirectory(libraries, GamePaths.LibrariesDir);
+            if (Directory.Exists(libraries)) InstallationTransaction.CopyTree(libraries, GamePaths.LibrariesDir, cancellationToken, shared: true);
 
             var finalName = string.IsNullOrWhiteSpace(instanceName) ? producedId : instanceName.Trim();
             using var finalInstance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, InstanceService.DirFor(finalName));
-            var finalDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, finalName);
-            CopyDirectory(producedDir, finalDir);
-            RenameVersion(finalDir, producedId, finalName);
+            using var transaction = new InstallationTransaction(GamePaths.VersionsDir, finalName);
+            InstallationTransaction.CopyTree(producedDir, transaction.DirectoryPath, cancellationToken);
+            InstallationTransaction.RenameProfile(transaction.DirectoryPath, producedId, finalName);
+            ManifestPaths.ValidateVersion(JsonSerializer.Deserialize<VersionDetail>(File.ReadAllText(Path.Combine(transaction.DirectoryPath, finalName + ".json")))!, GamePaths.LibrariesDir, GamePaths.AssetsDir);
+            transaction.Commit(cancellationToken);
 
             progress?.Report(new InstallProgress(92, "OptiFine 安装完成"));
             AppLog.Info($"optifine installed: {finalName} ({build.FileName})");
             return finalName;
         }
+        catch (ProcessCleanupException) { preserveTemp = true; throw; }
         finally
         {
             try
             {
-                Directory.Delete(temp, true);
+                if (!preserveTemp) Directory.Delete(temp, true);
             }
             catch
             {
@@ -178,101 +183,18 @@ public sealed class OptiFineLoader
         startInfo.ArgumentList.Add(installer);
         startInfo.ArgumentList.Add("optifine.Installer");
 
-        using var process = new Process { StartInfo = startInfo };
-        var output = new StringBuilder();
-
-        process.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is not null) output.AppendLine(e.Data);
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is not null) output.AppendLine(e.Data);
-        };
-
-        process.Start();
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(10));
-
-        try
-        {
-            await process.WaitForExitAsync(timeout.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch
-            {
-                // 已经退出了
-            }
-
-            if (cancellationToken.IsCancellationRequested) throw;
-
-            throw new InvalidOperationException("OptiFine 安装器超时（10 分钟）。\n" + Tail(output.ToString()));
-        }
-
-        if (process.ExitCode != 0)
+        var result = await InstallerProcess.RunAsync(startInfo, TimeSpan.FromMinutes(10), cancellationToken);
+        if (result.ExitCode != 0)
             throw new InvalidOperationException(
-                $"OptiFine 安装器退出码 {process.ExitCode}：\n{Tail(output.ToString())}");
+                $"OptiFine 安装器退出码 {result.ExitCode}：\n{Tail(result.Output)}");
 
-        return output.ToString();
-    }
-
-    /// <summary>把安装器生成的 &lt;id&gt;.json / &lt;id&gt;.jar 改成实例名。</summary>
-    private static void RenameVersion(string dir, string oldId, string newId)
-    {
-        if (oldId.Equals(newId, StringComparison.OrdinalIgnoreCase)) return;
-
-        var jsonPath = Path.Combine(dir, $"{oldId}.json");
-        var newJsonPath = Path.Combine(dir, $"{newId}.json");
-
-        if (File.Exists(jsonPath))
-        {
-            try
-            {
-                var node = JsonNode.Parse(File.ReadAllText(jsonPath)) as JsonObject;
-                if (node is not null) node["id"] = newId;
-
-                File.Delete(jsonPath);
-                File.WriteAllText(newJsonPath,
-                    node?.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) ?? "{}");
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error(ex, "rewrite optifine version id");
-                File.Move(jsonPath, newJsonPath, overwrite: true);
-            }
-        }
-
-        var jarPath = Path.Combine(dir, $"{oldId}.jar");
-        if (File.Exists(jarPath)) File.Move(jarPath, Path.Combine(dir, $"{newId}.jar"), overwrite: true);
+        return result.Output;
     }
 
     private static string ReadString(JsonElement element, string name)
         => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? string.Empty
             : string.Empty;
-
-    private static void CopyDirectory(string source, string target)
-    {
-        Directory.CreateDirectory(target);
-
-        foreach (var directory in Directory.GetDirectories(source, "*", SearchOption.AllDirectories))
-            Directory.CreateDirectory(directory.Replace(source, target, StringComparison.OrdinalIgnoreCase));
-
-        foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
-        {
-            var destination = file.Replace(source, target, StringComparison.OrdinalIgnoreCase);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(file, destination, overwrite: true);
-        }
-    }
 
     private static string Tail(string text, int lines = 12)
         => string.Join(Environment.NewLine,

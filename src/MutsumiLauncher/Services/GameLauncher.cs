@@ -58,6 +58,7 @@ public sealed class GameLauncher
 
         return Directory.EnumerateDirectories(versionsDirectory)
             .Where(dir => !Path.GetFileName(dir).StartsWith(PackImportTransaction.Prefix, StringComparison.OrdinalIgnoreCase))
+            .Where(dir => !Path.GetFileName(dir).StartsWith(InstallationTransaction.Prefix, StringComparison.OrdinalIgnoreCase))
             .Where(dir => File.Exists(Path.Combine(dir, $"{Path.GetFileName(dir)}.json")))
             .Select(Path.GetFileName)
             .Where(name => !string.IsNullOrWhiteSpace(name))
@@ -158,10 +159,11 @@ public sealed class GameLauncher
         Directory.CreateDirectory(nativesDir);
         foreach (var artifact in AllowedLibraries(detail).SelectMany(NativeClassifiers))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var path = ExternalSourceService.ResolveLibrary(id, artifact.Path!)
                        ?? SafePaths.ResolveFile(GamePaths.LibrariesDir, artifact.Path!);
 
-            if (File.Exists(path)) ExtractNatives(path, nativesDir);
+            if (File.Exists(path)) ExtractNatives(path, nativesDir, cancellationToken);
         }
 
         var jarPath = ExternalSourceService.ResolveClientJar(id, versionDir, detail.InheritsFrom)
@@ -225,7 +227,8 @@ public sealed class GameLauncher
         GameOptions.EnsureLanguage(gameDir);
 
         progress?.Report(new LaunchProgress(20, "选择 Java…"));
-        var java = await PickJavaAsync(detail, options.JavaPath, progress);
+        var java = await PickJavaAsync(detail, options.JavaPath, progress, cancellationToken,
+            InstanceService.GetInfo(id).GameVersion);
         if (java is null) return new LaunchResult(false, "没有可用的 Java，请先安装或指定 Java 路径。", null);
 
         var arguments = BuildArguments(detail, id, gameDir, nativesDir, classpath, assetsDir,
@@ -353,6 +356,7 @@ public sealed class GameLauncher
                     ok = true;
                     break;
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
                     AppLog.Error(ex, $"补库 {relative}");
@@ -452,7 +456,7 @@ public sealed class GameLauncher
             Libraries = libraries,
             Arguments = MergeArguments(parent.Arguments, child.Arguments),
             MinecraftArguments = child.MinecraftArguments ?? parent.MinecraftArguments,
-            JavaVersion = parent.JavaVersion ?? child.JavaVersion,
+            JavaVersion = child.JavaVersion ?? parent.JavaVersion,
             InheritsFrom = parentId,
         };
     }
@@ -655,87 +659,11 @@ public sealed class GameLauncher
     }
 
     private static async Task<JavaRuntime?> PickJavaAsync(VersionDetail detail, string preferredPath,
-        IProgress<LaunchProgress>? progress)
+        IProgress<LaunchProgress>? progress, CancellationToken cancellationToken, string gameVersion)
     {
-        IReadOnlyList<JavaRuntime> runtimes;
-        try
-        {
-            runtimes = await JavaDetector.DetectAsync();
-        }
-        catch
-        {
-            runtimes = [];
-        }
-
-        if (!string.IsNullOrWhiteSpace(preferredPath))
-        {
-            var match = runtimes.FirstOrDefault(r =>
-                r.ExecutablePath.Equals(preferredPath, StringComparison.OrdinalIgnoreCase));
-            if (match is not null) return match;
-
-            if (File.Exists(preferredPath))
-            {
-                return new JavaRuntime
-                {
-                    ExecutablePath = preferredPath,
-                    Home = Path.GetDirectoryName(Path.GetDirectoryName(preferredPath)) ?? string.Empty,
-                    Version = "自定义",
-                    Major = 0,
-                    Source = "配置",
-                };
-            }
-        }
-
-        var required = RequiredJavaMajor(detail);
-
-        // 没有满足要求的 Java：自动下载一个
-        if (runtimes.Count == 0 || runtimes.All(r => r.Major < required))
-        {
-            try
-            {
-                var downloadProgress = progress is null
-                    ? null
-                    : new Progress<InstallProgress>(p =>
-                        progress.Report(new LaunchProgress(18 + p.Percent * 0.05, p.Message)));
-
-                var downloaded = await JavaRuntimeService.EnsureAsync(required, downloadProgress);
-                if (downloaded is not null) return downloaded;
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error(ex, "auto download java");
-            }
-        }
-
-        if (runtimes.Count == 0) return null;
-
-        var exact = runtimes.FirstOrDefault(r => r.Major == required);
-        if (exact is not null) return exact;
-
-        var newer = runtimes.Where(r => r.Major >= required).OrderBy(r => r.Major).FirstOrDefault();
-        return newer ?? runtimes.OrderByDescending(r => r.Major).First();
-    }
-
-    private static int RequiredJavaMajor(VersionDetail detail)
-    {
-        var declared = detail.JavaVersion?.MajorVersion ?? 0;
-        if (declared > 0) return declared;
-
-        // 未声明时按版本号规则推断
-        var text = detail.Id;
-        if (text.StartsWith("1.", StringComparison.Ordinal))
-        {
-            var parts = text.Split('.');
-            if (parts.Length >= 2 && int.TryParse(parts[1], out var minor))
-            {
-                if (minor >= 20) return 21;
-                if (minor >= 18) return 17;
-                if (minor == 17) return 16;
-                return 8;
-            }
-        }
-
-        return 21;
+        var downloadProgress = progress is null ? null : new Progress<InstallProgress>(p =>
+            progress.Report(new LaunchProgress(18 + p.Percent * 0.05, p.Message)));
+        return await JavaSelector.PickAsync(gameVersion, cancellationToken, detail, downloadProgress, preferredPath);
     }
 
     private static IEnumerable<Artifact> NativeClassifiers(Library library)
@@ -769,19 +697,21 @@ public sealed class GameLauncher
         return allowed;
     }
 
-    private static void ExtractNatives(string jarPath, string nativesDir)
+    private static void ExtractNatives(string jarPath, string nativesDir, CancellationToken cancellationToken)
     {
         try
         {
             using var archive = ZipFile.OpenRead(jarPath);
             foreach (var entry in archive.Entries)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!entry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) continue;
 
                 var target = SafePaths.ResolveFile(nativesDir, SafePaths.FileName(entry.Name));
                 entry.ExtractToFile(target, overwrite: true);
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             AppLog.Error(ex, $"extract natives {Path.GetFileName(jarPath)}");
