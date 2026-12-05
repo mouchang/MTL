@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace MutsumiLauncher.Services;
 
-/// <summary>启动器配置（%LOCALAPPDATA%\Mutsumi Launcher\config.json，不可写时退回 data\）。</summary>
+/// <summary>启动器配置（数据目录下的 config.json；敏感字段使用当前 Windows 用户 DPAPI）。</summary>
 public sealed class AppConfig
 {
     public string PlayerName { get; set; } = string.Empty;
@@ -36,6 +36,7 @@ public sealed class AppConfig
     public string MicrosoftClientId { get; set; } = "15263b9d-c342-48cb-8a6e-8c6ca4bfb433";
 
     /// <summary>Modrinth Personal Access Token（也可用环境变量 MTL_MODRINTH_TOKEN）。</summary>
+    [JsonConverter(typeof(ProtectedSecretConverter))]
     public string ModrinthToken { get; set; } = string.Empty;
 
     /// <summary>
@@ -114,6 +115,7 @@ public sealed class AppConfig
     private static readonly string ConfigPath = Path.Combine(AppPaths.DataRoot, "config.json");
 
     private static AppConfig? _current;
+    private static readonly object SaveGate = new();
 
     public static AppConfig Current => _current ??= Load();
 
@@ -132,10 +134,10 @@ public sealed class AppConfig
                         && config.NetworkMode.Equals("direct", StringComparison.OrdinalIgnoreCase))
                     {
                         config.NetworkMode = "auto";
-                        config.Save();
                     }
 
-
+                    // 同步迁移旧明文令牌，不生成含明文的备份文件。
+                    config.Save();
                     return config;
                 }
             }
@@ -150,15 +152,26 @@ public sealed class AppConfig
 
     public void Save()
     {
-        try
+        lock (SaveGate)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
-            var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(ConfigPath, json);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "save config");
+            var temp = ConfigPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                // 先序列化：DPAPI 失败时不修改旧配置，绝不回退为明文。
+                var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+                Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
+                File.WriteAllText(temp, json);
+                File.Move(temp, ConfigPath, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error(ex, "save config");
+            }
+            finally
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
         }
     }
 }

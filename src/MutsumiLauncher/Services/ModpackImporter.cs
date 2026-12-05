@@ -18,6 +18,7 @@ public static class ModpackImporter
             throw new FileNotFoundException("找不到整合包文件", filePath);
 
         using var archive = ZipFile.OpenRead(filePath);
+        SafeArchive.Validate(archive);
 
         var modrinth = archive.GetEntry("modrinth.index.json");
         if (modrinth is not null)
@@ -40,6 +41,7 @@ public static class ModpackImporter
     private static async Task<bool> IsCurseForgeManifestAsync(ZipArchiveEntry entry,
         CancellationToken cancellationToken)
     {
+        ValidateManifestSize(entry);
         try
         {
             using var stream = entry.Open();
@@ -60,6 +62,7 @@ public static class ModpackImporter
     private static async Task<string> ImportModrinthAsync(ZipArchive archive, ZipArchiveEntry indexEntry,
         string filePath, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
+        ValidateManifestSize(indexEntry);
         using var indexStream = indexEntry.Open();
         using var index = await JsonDocument.ParseAsync(indexStream, cancellationToken: cancellationToken);
         var root = index.RootElement;
@@ -74,7 +77,10 @@ public static class ModpackImporter
                 : null;
 
         var minecraft = Dep("minecraft")
-                        ?? throw new InvalidOperationException("整合包缺少 minecraft 依赖版本。");
+                         ?? throw new InvalidOperationException("整合包缺少 minecraft 依赖版本。");
+
+        // 不可信清单必须在安装基础版本、创建实例或发起下载前完整校验。
+        if (root.TryGetProperty("files", out var declaredFiles)) ValidateModrinthFiles(declaredFiles);
 
         progress?.Report(new InstallProgress(2, $"读取整合包：{name ?? Path.GetFileName(filePath)}"));
 
@@ -119,7 +125,7 @@ public static class ModpackImporter
                     && hashes.TryGetProperty("sha1", out var sha1Element))
                     sha1 = sha1Element.GetString();
 
-                var target = Path.Combine(gameDir, path.Replace('/', Path.DirectorySeparatorChar));
+                var target = SafePaths.ResolveFile(gameDir, path);
 
                 if (File.Exists(target)
                     && (sha1 is null || await MatchesAsync(target, sha1, cancellationToken)))
@@ -134,7 +140,9 @@ public static class ModpackImporter
 
                 try
                 {
-                    await DownloadWithHashAsync(url!, target, sha1, cancellationToken);
+                    var size = item.TryGetProperty("fileSize", out var fileSize) ? fileSize.GetInt64() : (long?)null;
+                    await DownloadPackFileAsync(DownloadSources.ModFile(url!), gameDir, path, sha1, size,
+                        cancellationToken);
                 }
                 finally
                 {
@@ -149,7 +157,8 @@ public static class ModpackImporter
             await Task.WhenAll(tasks);
         }
 
-        ExtractOverrides(archive, "overrides/", gameDir, progress);
+        ExtractOverrides(archive, "overrides/", gameDir, progress, cancellationToken);
+        ExtractOverrides(archive, "client-overrides/", gameDir, progress, cancellationToken);
         Finish(filePath, installed, progress);
         return installed;
     }
@@ -157,6 +166,7 @@ public static class ModpackImporter
     private static async Task<string> ImportMmcAsync(ZipArchive archive, ZipArchiveEntry packEntry,
         string filePath, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
+        ValidateManifestSize(packEntry);
         using var stream = packEntry.Open();
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
 
@@ -197,7 +207,7 @@ public static class ModpackImporter
         var (installed, gameDir) = await InstallBaseAsync(minecraft, fabric, forge, neoforge,
             instanceName, progress, cancellationToken);
 
-        ExtractMmcGameFolder(archive, gameDir, progress);
+        ExtractMmcGameFolder(archive, gameDir, progress, cancellationToken);
         Finish(filePath, installed, progress);
         return installed;
     }
@@ -208,6 +218,7 @@ public static class ModpackImporter
             entry.FullName.EndsWith("instance.cfg", StringComparison.OrdinalIgnoreCase));
 
         if (cfg is null) return null;
+        ValidateManifestSize(cfg);
 
         try
         {
@@ -229,7 +240,7 @@ public static class ModpackImporter
     }
 
     private static void ExtractMmcGameFolder(ZipArchive archive, string gameDir,
-        IProgress<InstallProgress>? progress)
+        IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
         progress?.Report(new InstallProgress(70, "解压 MMC 游戏文件…"));
 
@@ -243,23 +254,13 @@ public static class ModpackImporter
 
         prefix += "/";
 
-        foreach (var entry in archive.Entries)
-        {
-            if (!entry.FullName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-            if (string.IsNullOrEmpty(entry.Name)) continue;
-
-            var relative = entry.FullName[prefix.Length..]
-                .Replace('/', Path.DirectorySeparatorChar);
-            var target = Path.Combine(gameDir, relative);
-
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            entry.ExtractToFile(target, overwrite: true);
-        }
+        SafeArchive.Extract(archive, prefix, gameDir, cancellationToken);
     }
 
     private static async Task<string> ImportCurseForgeAsync(ZipArchive archive, ZipArchiveEntry manifestEntry,
         string filePath, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
+        ValidateManifestSize(manifestEntry);
         using var stream = manifestEntry.Open();
         using var manifest = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
         var root = manifest.RootElement;
@@ -374,7 +375,7 @@ public static class ModpackImporter
                         return;
                     }
 
-                    var target = Path.Combine(modsDir, file.FileName);
+                    var target = SafePaths.ResolveFile(modsDir, SafePaths.FileName(file.FileName));
 
                     if (File.Exists(target) && new FileInfo(target).Length == file.Length) return;
 
@@ -382,8 +383,8 @@ public static class ModpackImporter
 
                     try
                     {
-                        await DownloadEngine.DownloadAsync(DownloadSources.ModFile(file.DownloadUrl),
-                            target, file.Sha1, file.Length, null, cancellationToken);
+                        await DownloadPackFileAsync(DownloadSources.ModFile(file.DownloadUrl),
+                            modsDir, file.FileName, file.Sha1, file.Length, cancellationToken);
                     }
                     finally
                     {
@@ -434,12 +435,12 @@ public static class ModpackImporter
                             continue;
                         }
 
-                        var target = Path.Combine(modsDir, file.FileName);
+                        var target = SafePaths.ResolveFile(modsDir, SafePaths.FileName(file.FileName));
 
                         if (File.Exists(target) && new FileInfo(target).Length == file.Length) continue;
 
-                        await DownloadEngine.DownloadAsync(DownloadSources.ModFile(file.DownloadUrl),
-                            target, file.Sha1, file.Length, null, cancellationToken);
+                        await DownloadPackFileAsync(DownloadSources.ModFile(file.DownloadUrl),
+                            modsDir, file.FileName, file.Sha1, file.Length, cancellationToken);
                     }
                     catch (OperationCanceledException)
                     {
@@ -461,8 +462,8 @@ public static class ModpackImporter
             }
         }
 
-        ExtractOverrides(archive, "overrides/", gameDir, progress);
-        ExtractOverrides(archive, "client-overrides/", gameDir, progress);
+        ExtractOverrides(archive, "overrides/", gameDir, progress, cancellationToken);
+        ExtractOverrides(archive, "client-overrides/", gameDir, progress, cancellationToken);
         Finish(filePath, installed, progress);
         return installed;
     }
@@ -471,6 +472,9 @@ public static class ModpackImporter
         string? fabric, string? forge, string? neoforge, string? name,
         IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
+        SafePaths.FileName(minecraft);
+        foreach (var version in new[] { fabric, forge, neoforge })
+            if (!string.IsNullOrWhiteSpace(version)) SafePaths.FileName(version);
         var manifestService = new VersionManifestService();
         var (manifest, _) = await manifestService.GetAsync(cancellationToken: cancellationToken);
         var versionEntry = manifest.Versions.FirstOrDefault(v => v.Id == minecraft)
@@ -543,22 +547,11 @@ public static class ModpackImporter
     }
 
     private static void ExtractOverrides(ZipArchive archive, string prefix, string gameDir,
-        IProgress<InstallProgress>? progress)
+        IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
         progress?.Report(new InstallProgress(92, "解压 overrides…"));
 
-        foreach (var entry in archive.Entries)
-        {
-            if (!entry.FullName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-            if (string.IsNullOrEmpty(entry.Name)) continue;
-
-            var relative = entry.FullName[prefix.Length..]
-                .Replace('/', Path.DirectorySeparatorChar);
-            var target = Path.Combine(gameDir, relative);
-
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            entry.ExtractToFile(target, overwrite: true);
-        }
+        SafeArchive.Extract(archive, prefix, gameDir, cancellationToken);
     }
 
     private static void Finish(string filePath, string installed, IProgress<InstallProgress>? progress)
@@ -629,9 +622,11 @@ public static class ModpackImporter
     private static string SafeName(string value)
     {
         var invalid = Path.GetInvalidFileNameChars();
-        var cleaned = new string(value.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim();
+        var cleaned = new string(value.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
         if (cleaned.Length == 0) cleaned = "整合包";
-        return cleaned.Length > 48 ? cleaned[..48] : cleaned;
+        cleaned = cleaned.Length > 48 ? cleaned[..48].TrimEnd('.', ' ') : cleaned;
+        try { return SafePaths.FileName(cleaned); }
+        catch (InvalidDataException) { return "整合包"; }
     }
 
     private static async Task<bool> MatchesAsync(string path, string sha1,
@@ -649,12 +644,65 @@ public static class ModpackImporter
         }
     }
 
-    private static async Task DownloadWithHashAsync(string officialUrl, string targetPath, string? sha1,
+    private static async Task DownloadPackFileAsync(IReadOnlyList<DownloadEndpoint> endpoints,
+        string root, string relative, string? sha1, long? size,
         CancellationToken cancellationToken)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+        var targetPath = SafePaths.ResolveFile(root, relative);
+        if (size is null or < 0 or > SafeArchive.MaxEntryBytes)
+            throw new InvalidDataException("整合包下载文件大小无效。");
+        // 下载到随机新路径，避免现有 .part 文件/硬链接被 FileMode.Create 截断。
+        var tempRelative = ".mtl-download-" + Guid.NewGuid().ToString("N");
+        var temp = SafePaths.ResolveFile(root, tempRelative);
+        SafePaths.ResolveFile(root, tempRelative + ".part");
+        Directory.CreateDirectory(root);
+        try
+        {
+            await DownloadEngine.DownloadAsync(endpoints, temp, sha1, size, null, cancellationToken);
+            SafePaths.ResolveFile(root, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+            File.Move(temp, targetPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+            if (File.Exists(temp + ".part")) File.Delete(temp + ".part");
+        }
+    }
 
-        var endpoints = DownloadSources.ModFile(officialUrl);
-        await DownloadEngine.DownloadAsync(endpoints, targetPath, sha1, null, null, cancellationToken);
+    private static void ValidateManifestSize(ZipArchiveEntry entry)
+    {
+        if (entry.Length > 8 * 1024 * 1024)
+            throw new InvalidDataException("整合包清单过大。");
+    }
+
+    internal static void ValidateModrinthFiles(JsonElement files)
+    {
+        if (files.ValueKind != JsonValueKind.Array || files.GetArrayLength() > SafeArchive.MaxEntries)
+            throw new InvalidDataException("整合包文件清单无效或数量过多。");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        foreach (var item in files.EnumerateArray())
+        {
+            var path = item.GetProperty("path").GetString() ?? string.Empty;
+            SafePaths.ValidateRelative(path);
+            if (!seen.Add(path.Replace('\\', '/'))) throw new InvalidDataException("整合包清单包含重复路径。");
+            if (!item.TryGetProperty("fileSize", out var size))
+                throw new InvalidDataException("整合包缺少文件大小。");
+            var length = size.GetInt64();
+            if (length < 0 || length > SafeArchive.MaxEntryBytes || length > SafeArchive.MaxTotalBytes - total)
+                throw new InvalidDataException("整合包下载大小超出安全限制。");
+            total += length;
+            if (!item.TryGetProperty("hashes", out var hashes)
+                || !hashes.TryGetProperty("sha1", out var sha1)
+                || sha1.GetString() is not { Length: 40 } hash || !hash.All(Uri.IsHexDigit))
+                throw new InvalidDataException("整合包文件缺少有效 SHA-1 校验值。");
+            if (item.GetProperty("downloads").GetArrayLength() == 0)
+                throw new InvalidDataException("整合包文件缺少下载地址。");
+            foreach (var download in item.GetProperty("downloads").EnumerateArray())
+                if (!Uri.TryCreate(download.GetString(), UriKind.Absolute, out var uri)
+                    || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0)
+                    throw new InvalidDataException("整合包下载地址必须使用 HTTPS 且不能包含凭据。");
+        }
     }
 }

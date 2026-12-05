@@ -72,7 +72,7 @@ public partial class App : Application
     {
         if (exception is null) return;
 
-        var details = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}{Environment.NewLine}{exception}";
+        var details = LogRedactor.Redact($"{DateTime.Now:yyyy-MM-dd HH:mm:ss}{Environment.NewLine}{exception}");
         // 优先写到安装目录（和数据放一起），实在写不了才退回系统的临时目录
         var candidates = new List<string>
         {

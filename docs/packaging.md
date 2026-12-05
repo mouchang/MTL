@@ -7,7 +7,11 @@
 1. `dotnet publish` 自包含发布（含 VC++ 运行库，见下）；
 2. 安装 Inno Setup 6.7+ 并编译 `installer/MutsumiLauncher.iss`；
 3. 打包便携版 `MutsumiLauncher-<版本>-portable.zip`；
-4. 创建 GitHub Release，上传 `Setup.exe` 与 `portable.zip`。
+4. 使用 `MTL_UPDATE_SIGNING_KEY` 签名并验证更新清单；
+5. 创建/更新 GitHub Release，上传 `Setup.exe`、`portable.zip`、`update-manifest.json` 和 `update-manifest.sig`。
+
+首次发布前必须配置内置公钥和 Actions Secret，参见 [安全加固与密钥配置](security-hardening.md)。
+缺少密钥或签名失败会终止发布；不再提前删除已有 Release。
 
 ```bash
 git tag v1.1.4

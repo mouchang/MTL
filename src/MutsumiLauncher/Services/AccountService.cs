@@ -13,9 +13,11 @@ public sealed class Account
 
     public string Uuid { get; set; } = string.Empty;
 
+    [JsonConverter(typeof(ProtectedSecretConverter))]
     public string AccessToken { get; set; } = string.Empty;
 
     /// <summary>微软刷新令牌（正版账号才有），用于免密续期。</summary>
+    [JsonConverter(typeof(ProtectedSecretConverter))]
     public string RefreshToken { get; set; } = string.Empty;
 
     /// <summary>游戏令牌过期时间（ISO 8601）。</summary>
@@ -133,7 +135,10 @@ public static class AccountService
     {
         if (!account.IsMicrosoft) return true;
 
-        if (account.Expiry is { } expiry && expiry > DateTimeOffset.UtcNow.AddMinutes(5)) return true;
+        LogRedactor.Register(account.AccessToken);
+        LogRedactor.Register(account.RefreshToken);
+        if (!string.IsNullOrWhiteSpace(account.AccessToken)
+            && account.Expiry is { } expiry && expiry > DateTimeOffset.UtcNow.AddMinutes(5)) return true;
         if (string.IsNullOrWhiteSpace(account.RefreshToken)) return false;
 
         try

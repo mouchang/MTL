@@ -148,7 +148,7 @@ public partial class LaunchPanelView : UserControl
             var lines = (LogBody.Text + chunk).Split('\n');
             var trimmed = lines.Length > 200 ? lines[^200..] : lines;
 
-            LogBody.Text = string.Join("\n", trimmed);
+            LogBody.Text = LogRedactor.Redact(string.Join("\n", trimmed));
             LogScroll.ScrollToEnd();
         }
         catch (Exception ex)

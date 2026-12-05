@@ -781,6 +781,7 @@ public partial class SettingsPage : UserControl
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
     {
         var owner = Window.GetWindow(this);
+        DownloadTask? updateTask = null;
         CheckUpdateButton.IsEnabled = false;
         UpdateStatus.Text = "正在检查更新…";
 
@@ -806,6 +807,7 @@ public partial class SettingsPage : UserControl
             if (!confirmed) return;
 
             var task = DownloadCenter.Begin($"下载更新 {info.LatestVersion}");
+            updateTask = task;
             var progress = new Progress<InstallProgress>(p =>
             {
                 UpdateStatus.Text = $"{p.Message} {p.Percent:0}%";
@@ -821,10 +823,12 @@ public partial class SettingsPage : UserControl
         }
         catch (OperationCanceledException)
         {
+            if (updateTask is not null) DownloadCenter.Complete(updateTask, "已取消更新");
             UpdateStatus.Text = "已取消更新";
         }
         catch (Exception ex)
         {
+            if (updateTask is not null) DownloadCenter.Complete(updateTask, "更新失败，未启动安装程序");
             UpdateStatus.Text = ex.Message;
             AppLog.Error(ex, "auto update");
         }

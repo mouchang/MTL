@@ -48,6 +48,8 @@ public static class MicrosoftAuth
         using var document = JsonDocument.Parse(text);
         var root = document.RootElement;
 
+        LogRedactor.Register(root.GetProperty("device_code").GetString());
+        LogRedactor.Register(root.GetProperty("user_code").GetString());
         return new DeviceCodeInfo(
             root.GetProperty("device_code").GetString()!,
             root.GetProperty("user_code").GetString()!,
@@ -110,6 +112,7 @@ public static class MicrosoftAuth
     public static async Task<MsaTokens> RefreshAsync(string? clientId, string refreshToken,
         CancellationToken cancellationToken)
     {
+        LogRedactor.Register(refreshToken);
         using var content = new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["client_id"] = EffectiveClientId(clientId),
@@ -134,6 +137,7 @@ public static class MicrosoftAuth
     public static async Task<MicrosoftProfile> LoginMinecraftAsync(string msaAccessToken,
         CancellationToken cancellationToken)
     {
+        LogRedactor.Register(msaAccessToken);
         // 1. Xbox Live 用户认证
         var xbl = await PostJsonAsync("https://user.auth.xboxlive.com/user/authenticate",
             new
@@ -149,6 +153,7 @@ public static class MicrosoftAuth
             }, cancellationToken);
 
         var xblToken = xbl.GetProperty("Token").GetString()!;
+        LogRedactor.Register(xblToken);
         var uhs = xbl.GetProperty("DisplayClaims").GetProperty("xui")[0].GetProperty("uhs").GetString()!;
 
         // 2. XSTS 授权
@@ -174,6 +179,7 @@ public static class MicrosoftAuth
         }
 
         var xstsToken = xsts.GetProperty("Token").GetString()!;
+        LogRedactor.Register(xstsToken);
         var xuid = xsts.GetProperty("DisplayClaims").GetProperty("xui")[0]
             .TryGetProperty("xid", out var xid) ? xid.GetString() ?? "0" : "0";
 
@@ -182,6 +188,7 @@ public static class MicrosoftAuth
             new { identityToken = $"XBL3.0 x={uhs};{xstsToken}" }, cancellationToken);
 
         var accessToken = minecraft.GetProperty("access_token").GetString()!;
+        LogRedactor.Register(accessToken);
         var expiresIn = minecraft.TryGetProperty("expires_in", out var exp) ? exp.GetInt32() : 86400;
 
         // 4. 取档案（名字 / UUID / 皮肤）
@@ -226,6 +233,8 @@ public static class MicrosoftAuth
     private static MsaTokens ParseTokens(JsonElement root, string accessToken)
     {
         var refresh = root.TryGetProperty("refresh_token", out var value) ? value.GetString() ?? "" : "";
+        LogRedactor.Register(accessToken);
+        LogRedactor.Register(refresh);
         var expiresIn = root.TryGetProperty("expires_in", out var exp) ? exp.GetInt32() : 3600;
 
         return new MsaTokens(accessToken, refresh, DateTimeOffset.UtcNow.AddSeconds(expiresIn));

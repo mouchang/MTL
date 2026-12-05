@@ -111,6 +111,7 @@ public sealed class GameLauncher
     public async Task<LaunchResult> LaunchAsync(string id, LaunchOptions options,
         IProgress<LaunchProgress>? progress = null, CancellationToken cancellationToken = default)
     {
+        LogRedactor.Register(options.AccessToken);
         var versionDir = Path.Combine(GamePaths.VersionsDir, id);
         var jsonPath = Path.Combine(versionDir, $"{id}.json");
         if (!File.Exists(jsonPath)) return new LaunchResult(false, $"版本 {id} 还没有安装", null);
@@ -233,7 +234,8 @@ public sealed class GameLauncher
         };
         foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
 
-        AppLog.Info($"launch command: {java.ExecutablePath} {string.Join(' ', arguments)}");
+        // 不记录完整参数：第三方 profile 可以把 token 放在任意参数中。
+        AppLog.Info($"launch prepared: instance={id}, java={java.ExecutablePath}, memory={options.MemoryMb} MB");
 
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         process.OutputDataReceived += (_, e) => { if (e.Data is not null) AppendLine(logPath, e.Data); };
@@ -758,7 +760,7 @@ public sealed class GameLauncher
     {
         try
         {
-            File.AppendAllText(path, line + Environment.NewLine);
+            File.AppendAllText(path, LogRedactor.Redact(line) + Environment.NewLine);
         }
         catch
         {

@@ -215,6 +215,7 @@ public sealed class ModrinthClient
         var token = ResolveToken();
         if (!string.IsNullOrWhiteSpace(token))
         {
+            LogRedactor.Register(token);
             client.DefaultRequestHeaders.Authorization =
                 new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
             AppLog.Info("modrinth: 使用已配置的 Personal Access Token");

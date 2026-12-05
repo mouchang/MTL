@@ -324,6 +324,8 @@ public static class DownloadEngine
                         while ((read = await ReadWithTimeoutAsync(source, buffer, tuning.StallSeconds,
                                    cancellationToken)) > 0)
                         {
+                            if (total > 0 && read > total - received)
+                                throw new InvalidDataException("下载内容超出预期大小");
                             await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                             hash.AppendData(buffer, 0, read);
                             received += read;
@@ -572,6 +574,8 @@ public static class DownloadEngine
                     while ((read = await ReadWithTimeoutAsync(stream, buffer, tuning.StallSeconds,
                                cancellationToken)) > 0)
                     {
+                        if (read > length - written)
+                            throw new InvalidDataException("分段数据超出范围");
                         await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                         written += read;
                         cursor.Written = written;

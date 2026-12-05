@@ -24,3 +24,8 @@
 - 启动器不会向任何第三方上传你的账号密码；离线账号只保存在本地 `config.json`；
 - 更新连接只访问 `github.com` 或你自己的 `releases.mtl.dpdns.org` 代理；
 - 如果下载到的安装包校验异常，请停止运行并从 Release 页面重新下载。
+
+## 源码安全机制
+
+整合包路径边界校验、凭据 DPAPI 迁移、日志脱敏与更新签名说明见
+[docs/security-hardening.md](docs/security-hardening.md)。更新签名私钥不得提交仓库。

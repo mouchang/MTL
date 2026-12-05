@@ -2,4 +2,10 @@
   <Folder Name="/src/">
     <Project Path="src/MutsumiLauncher/MutsumiLauncher.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MutsumiLauncher.SecurityTests/MutsumiLauncher.SecurityTests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/MutsumiLauncher.SecurityTool/MutsumiLauncher.SecurityTool.csproj" />
+  </Folder>
 </Solution>
