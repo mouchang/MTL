@@ -11,6 +11,18 @@ namespace MutsumiLauncher.Services;
 /// </summary>
 public static class InstanceMerger
 {
+    internal static void CloneVanilla(string vanillaDirectory, string vanillaId, string targetDirectory, string instanceName)
+    {
+        var profile = JsonNode.Parse(File.ReadAllText(Path.Combine(vanillaDirectory, vanillaId + ".json"))) as JsonObject
+                      ?? throw new InvalidDataException("原版 JSON 解析失败。");
+        profile["id"] = instanceName;
+        profile["mtlBaseVersion"] = vanillaId;
+        profile.Remove("jar");
+        Directory.CreateDirectory(targetDirectory);
+        File.WriteAllText(Path.Combine(targetDirectory, instanceName + ".json"), profile.ToJsonString());
+        File.Copy(Path.Combine(vanillaDirectory, vanillaId + ".jar"), Path.Combine(targetDirectory, instanceName + ".jar"));
+    }
+
     /// <param name="useLoaderJar">
     /// 加载器安装器产出了自己的客户端 jar 时（OptiFine 会打补丁）用它，否则复制原版 jar。
     /// </param>

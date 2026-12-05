@@ -112,13 +112,14 @@ public sealed class ForgeLoader
 
     public async Task<string> InstallAsync(LoaderKind kind, string gameVersion, string loaderVersion,
         IProgress<InstallProgress>? progress = null, string? instanceName = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, string? baseVersionId = null)
     {
         // 临时目录放在游戏目录里，不再往 C 盘的 %TEMP% 写
         Directory.CreateDirectory(GamePaths.TempDir);
         var temp = Path.Combine(GamePaths.TempDir, "loader-" + Guid.NewGuid().ToString("N"));
-        var vanillaDir = Path.Combine(GamePaths.VersionsDir, gameVersion);
-        var vanillaJson = Path.Combine(vanillaDir, $"{gameVersion}.json");
+        var vanillaId = baseVersionId ?? gameVersion;
+        var vanillaDir = Path.Combine(GamePaths.VersionsDir, vanillaId);
+        var vanillaJson = Path.Combine(vanillaDir, $"{vanillaId}.json");
         if (!File.Exists(vanillaJson))
             throw new InvalidOperationException($"请先安装原版 {gameVersion}");
 
@@ -131,6 +132,15 @@ public sealed class ForgeLoader
             // 1. 临时游戏目录
             var tempVanilla = Path.Combine(temp, "versions", gameVersion);
             CopyDirectory(vanillaDir, tempVanilla);
+            if (vanillaId != gameVersion)
+            {
+                File.Move(Path.Combine(tempVanilla, vanillaId + ".json"), Path.Combine(tempVanilla, gameVersion + ".json"));
+                File.Move(Path.Combine(tempVanilla, vanillaId + ".jar"), Path.Combine(tempVanilla, gameVersion + ".jar"));
+                var profilePath = Path.Combine(tempVanilla, gameVersion + ".json");
+                var profile = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(profilePath))!.AsObject();
+                profile["id"] = gameVersion;
+                File.WriteAllText(profilePath, profile.ToJsonString());
+            }
             await File.WriteAllTextAsync(Path.Combine(temp, "launcher_profiles.json"),
                 "{\"profiles\":{},\"settings\":{},\"version\":\"3\"}", cancellationToken);
 

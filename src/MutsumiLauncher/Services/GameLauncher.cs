@@ -50,10 +50,14 @@ public sealed class GameLauncher
     private static readonly HttpClient Http = HttpUtil.Create(TimeSpan.FromMinutes(5));
 
     public static IReadOnlyList<string> InstalledVersions()
-    {
-        if (!Directory.Exists(GamePaths.VersionsDir)) return [];
+        => InstalledVersions(GamePaths.VersionsDir);
 
-        return Directory.EnumerateDirectories(GamePaths.VersionsDir)
+    internal static IReadOnlyList<string> InstalledVersions(string versionsDirectory)
+    {
+        if (!Directory.Exists(versionsDirectory)) return [];
+
+        return Directory.EnumerateDirectories(versionsDirectory)
+            .Where(dir => !Path.GetFileName(dir).StartsWith(PackImportTransaction.Prefix, StringComparison.OrdinalIgnoreCase))
             .Where(dir => File.Exists(Path.Combine(dir, $"{Path.GetFileName(dir)}.json")))
             .Select(Path.GetFileName)
             .Where(name => !string.IsNullOrWhiteSpace(name))

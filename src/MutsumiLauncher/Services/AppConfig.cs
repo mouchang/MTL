@@ -113,6 +113,8 @@ public sealed class AppConfig
 
 
     private static readonly string ConfigPath = Path.Combine(AppPaths.DataRoot, "config.json");
+    internal static string? PendingDataRoot { get; set; }
+    internal static object PersistenceGate => SaveGate;
 
     private static AppConfig? _current;
     private static readonly object SaveGate = new();
@@ -152,26 +154,44 @@ public sealed class AppConfig
 
     public void Save()
     {
+        TrySave(out _);
+    }
+
+    public bool TrySave(out string? error)
+    {
         lock (SaveGate)
         {
-            var temp = ConfigPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 // 先序列化：DPAPI 失败时不修改旧配置，绝不回退为明文。
                 var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-                Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
-                File.WriteAllText(temp, json);
-                File.Move(temp, ConfigPath, overwrite: true);
+                WriteSnapshot(ConfigPath, PendingDataRoot is null ? null : Path.Combine(PendingDataRoot, "config.json"), json);
+                error = null;
+                return true;
             }
             catch (Exception ex)
             {
                 AppLog.Error(ex, "save config");
+                error = ex.Message;
+                return false;
             }
-            finally
+        }
+    }
+
+    internal static void WriteSnapshot(string activePath, string? pendingPath, string json)
+    {
+        // 待生效配置同步失败时不得返回成功；旧配置写入失败则回滚待生效快照。
+        var previous = pendingPath is not null && File.Exists(pendingPath) ? File.ReadAllText(pendingPath) : null;
+        if (pendingPath is not null) AtomicFile.WriteText(pendingPath, json);
+        try { AtomicFile.WriteText(activePath, json); }
+        catch
+        {
+            if (pendingPath is not null)
             {
-                try { if (File.Exists(temp)) File.Delete(temp); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                if (previous is not null) AtomicFile.WriteText(pendingPath, previous);
+                else File.Delete(pendingPath);
             }
+            throw;
         }
     }
 }

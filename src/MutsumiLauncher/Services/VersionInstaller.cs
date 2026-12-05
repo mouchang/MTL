@@ -98,7 +98,7 @@ public sealed class VersionInstaller
 
     public async Task InstallAsync(string id, string versionUrl,
         IProgress<InstallProgress>? progress = null, bool installAssets = true,
-        string? instanceName = null, CancellationToken cancellationToken = default)
+        string? instanceName = null, CancellationToken cancellationToken = default, bool initializeGameOptions = true)
     {
         // 最多两个项目同时进行，第三个开始排队（进度里会显示排队位次）
         using var slot = await InstallGate.EnterAsync(progress, cancellationToken);
@@ -203,7 +203,7 @@ public sealed class VersionInstaller
         AppLog.Info($"install {id} -> {name}: done, {artifactCount} artifacts");
 
         var gameDir = InstanceSettings.Load(name).EffectiveIsolation ? versionDir : GamePaths.Root;
-        GameOptions.EnsureLanguage(gameDir);
+        if (initializeGameOptions) GameOptions.EnsureLanguage(gameDir);
     }
 
     private static async Task<string> FetchVersionJsonAsync(string id, string officialUrl,

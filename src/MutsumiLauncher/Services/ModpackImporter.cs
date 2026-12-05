@@ -11,8 +11,22 @@ namespace MutsumiLauncher.Services;
 /// </summary>
 public static class ModpackImporter
 {
+    private static readonly SemaphoreSlim ImportGate = new(1, 1);
+
     public static async Task<string> ImportAsync(string filePath,
         IProgress<InstallProgress>? progress = null, CancellationToken cancellationToken = default)
+    {
+        await ImportGate.WaitAsync(cancellationToken);
+        try
+        {
+            using var transaction = new PackImportTransaction(GamePaths.VersionsDir, InstanceSettings.Dir);
+            return await ImportCoreAsync(filePath, transaction, progress, cancellationToken);
+        }
+        finally { ImportGate.Release(); }
+    }
+
+    private static async Task<string> ImportCoreAsync(string filePath, PackImportTransaction transaction,
+        IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
         if (!File.Exists(filePath))
             throw new FileNotFoundException("找不到整合包文件", filePath);
@@ -22,15 +36,15 @@ public static class ModpackImporter
 
         var modrinth = archive.GetEntry("modrinth.index.json");
         if (modrinth is not null)
-            return await ImportModrinthAsync(archive, modrinth, filePath, progress, cancellationToken);
+            return await ImportModrinthAsync(archive, modrinth, filePath, transaction, progress, cancellationToken);
 
         var mmc = archive.GetEntry("mmc-pack.json");
         if (mmc is not null)
-            return await ImportMmcAsync(archive, mmc, filePath, progress, cancellationToken);
+            return await ImportMmcAsync(archive, mmc, filePath, transaction, progress, cancellationToken);
 
         var curseForge = archive.GetEntry("manifest.json");
         if (curseForge is not null && await IsCurseForgeManifestAsync(curseForge, cancellationToken))
-            return await ImportCurseForgeAsync(archive, curseForge, filePath, progress, cancellationToken);
+            return await ImportCurseForgeAsync(archive, curseForge, filePath, transaction, progress, cancellationToken);
 
         if (archive.GetEntry("modpack.json") is not null)
             throw new InvalidOperationException("暂不支持 HMCL 整合包，目前支持 .mrpack / CurseForge / MMC。");
@@ -60,7 +74,7 @@ public static class ModpackImporter
     }
 
     private static async Task<string> ImportModrinthAsync(ZipArchive archive, ZipArchiveEntry indexEntry,
-        string filePath, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
+        string filePath, PackImportTransaction transaction, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
         ValidateManifestSize(indexEntry);
         using var indexStream = indexEntry.Open();
@@ -85,7 +99,7 @@ public static class ModpackImporter
         progress?.Report(new InstallProgress(2, $"读取整合包：{name ?? Path.GetFileName(filePath)}"));
 
         var (installed, gameDir) = await InstallBaseAsync(minecraft, Dep("fabric-loader"),
-            Dep("forge"), Dep("neoforge"), name, progress, cancellationToken);
+            Dep("forge"), Dep("neoforge"), name, transaction, progress, cancellationToken);
 
         if (root.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array)
         {
@@ -159,12 +173,13 @@ public static class ModpackImporter
 
         ExtractOverrides(archive, "overrides/", gameDir, progress, cancellationToken);
         ExtractOverrides(archive, "client-overrides/", gameDir, progress, cancellationToken);
+        installed = transaction.Commit(cancellationToken);
         Finish(filePath, installed, progress);
         return installed;
     }
 
     private static async Task<string> ImportMmcAsync(ZipArchive archive, ZipArchiveEntry packEntry,
-        string filePath, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
+        string filePath, PackImportTransaction transaction, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
         ValidateManifestSize(packEntry);
         using var stream = packEntry.Open();
@@ -205,9 +220,10 @@ public static class ModpackImporter
         progress?.Report(new InstallProgress(2, $"读取整合包：{instanceName}"));
 
         var (installed, gameDir) = await InstallBaseAsync(minecraft, fabric, forge, neoforge,
-            instanceName, progress, cancellationToken);
+            instanceName, transaction, progress, cancellationToken);
 
         ExtractMmcGameFolder(archive, gameDir, progress, cancellationToken);
+        installed = transaction.Commit(cancellationToken);
         Finish(filePath, installed, progress);
         return installed;
     }
@@ -258,7 +274,7 @@ public static class ModpackImporter
     }
 
     private static async Task<string> ImportCurseForgeAsync(ZipArchive archive, ZipArchiveEntry manifestEntry,
-        string filePath, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
+        string filePath, PackImportTransaction transaction, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
         ValidateManifestSize(manifestEntry);
         using var stream = manifestEntry.Open();
@@ -315,7 +331,7 @@ public static class ModpackImporter
             $"读取整合包：{name ?? Path.GetFileName(filePath)}"));
 
         var (installed, gameDir) = await InstallBaseAsync(minecraft, fabric, forge, neoforge, name,
-            progress, cancellationToken);
+            transaction, progress, cancellationToken);
 
         if (root.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array)
         {
@@ -464,13 +480,14 @@ public static class ModpackImporter
 
         ExtractOverrides(archive, "overrides/", gameDir, progress, cancellationToken);
         ExtractOverrides(archive, "client-overrides/", gameDir, progress, cancellationToken);
+        installed = transaction.Commit(cancellationToken);
         Finish(filePath, installed, progress);
         return installed;
     }
 
     private static async Task<(string Installed, string GameDir)> InstallBaseAsync(string minecraft,
         string? fabric, string? forge, string? neoforge, string? name,
-        IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
+        PackImportTransaction transaction, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
         SafePaths.FileName(minecraft);
         foreach (var version in new[] { fabric, forge, neoforge })
@@ -481,22 +498,30 @@ public static class ModpackImporter
                            ?? throw new InvalidOperationException($"版本清单里没有 Minecraft {minecraft}。");
 
         var vanillaJson = Path.Combine(GamePaths.VersionsDir, minecraft, $"{minecraft}.json");
-        var vanillaWasMissing = !File.Exists(vanillaJson);
+        var vanillaWasMissing = !File.Exists(vanillaJson)
+                                || !File.Exists(Path.Combine(GamePaths.VersionsDir, minecraft, minecraft + ".jar"));
 
         if (vanillaWasMissing)
         {
             progress?.Report(new InstallProgress(5, $"安装原版 {minecraft}…"));
-            await new VersionInstaller().InstallAsync(minecraft, versionEntry.Url,
-                Map(progress, 5, 40), cancellationToken: cancellationToken);
         }
+        // 基版本也装在本次专属目录，绝不补写或删除用户已有的同版本实例。
+        var baseId = transaction.ReserveTemporaryVersion();
+        if (vanillaWasMissing)
+        {
+            await new VersionInstaller().InstallAsync(minecraft, versionEntry.Url,
+                Map(progress, 5, 40), instanceName: baseId, cancellationToken: cancellationToken, initializeGameOptions: false);
+        }
+        else InstanceMerger.CloneVanilla(Path.Combine(GamePaths.VersionsDir, minecraft), minecraft,
+            Path.Combine(GamePaths.VersionsDir, baseId), baseId);
 
-        var instanceName = UniqueName(SafeName(string.IsNullOrWhiteSpace(name) ? "整合包" : name!));
+        var instanceName = transaction.Id;
         string installed;
 
         if (!string.IsNullOrWhiteSpace(fabric) || !string.IsNullOrWhiteSpace(forge)
             || !string.IsNullOrWhiteSpace(neoforge))
         {
-            var tempLoaderId = "mtl-merge-" + Guid.NewGuid().ToString("N")[..8];
+            var tempLoaderId = transaction.ReserveTemporaryVersion();
             string loaderId;
 
             if (!string.IsNullOrWhiteSpace(fabric))
@@ -509,38 +534,31 @@ public static class ModpackImporter
             {
                 progress?.Report(new InstallProgress(42, $"安装 Forge {forge}…"));
                 loaderId = await new ForgeLoader().InstallAsync(LoaderKind.Forge, minecraft, forge!,
-                    Map(progress, 42, 60), tempLoaderId, cancellationToken);
+                    Map(progress, 42, 60), tempLoaderId, cancellationToken, baseVersionId: baseId);
             }
             else
             {
                 progress?.Report(new InstallProgress(42, $"安装 NeoForge {neoforge}…"));
                 loaderId = await new ForgeLoader().InstallAsync(LoaderKind.NeoForge, minecraft,
-                    neoforge!, Map(progress, 42, 60), tempLoaderId, cancellationToken);
+                    neoforge!, Map(progress, 42, 60), tempLoaderId, cancellationToken, baseVersionId: baseId);
             }
 
-            installed = InstanceMerger.Merge(minecraft, loaderId, instanceName, Map(progress, 60, 62));
-
-            if (vanillaWasMissing && !instanceName.Equals(minecraft, StringComparison.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    var vanillaDir = Path.Combine(GamePaths.VersionsDir, minecraft);
-                    if (Directory.Exists(vanillaDir)) Directory.Delete(vanillaDir, recursive: true);
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Error(ex, "delete temp vanilla");
-                }
-            }
+            installed = InstanceMerger.Merge(baseId, loaderId, instanceName, Map(progress, 60, 62));
         }
         else
         {
-            progress?.Report(new InstallProgress(45, "没有加载器依赖，使用原版实例。"));
-            instanceName = minecraft;
-            installed = minecraft;
+            progress?.Report(new InstallProgress(45, "创建独立原版整合包实例…"));
+            InstanceMerger.CloneVanilla(Path.Combine(GamePaths.VersionsDir, baseId), baseId,
+                transaction.DirectoryPath, instanceName);
+            installed = instanceName;
         }
 
-        var gameDir = InstanceService.GameDirFor(installed);
+        var profilePath = Path.Combine(transaction.DirectoryPath, instanceName + ".json");
+        var profile = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(profilePath))!.AsObject();
+        profile["mtlBaseVersion"] = minecraft;
+        AtomicFile.WriteText(profilePath, profile.ToJsonString());
+        transaction.CaptureProfile(SafeName(string.IsNullOrWhiteSpace(name) ? "整合包" : name!));
+        var gameDir = transaction.DirectoryPath; // 不受全局版本隔离开关影响
         Directory.CreateDirectory(gameDir);
 
         return (installed, gameDir);
@@ -557,8 +575,14 @@ public static class ModpackImporter
     private static void Finish(string filePath, string installed, IProgress<InstallProgress>? progress)
     {
         var config = AppConfig.Current;
+        var previous = config.SelectedVersion;
         config.SelectedVersion = installed;
-        config.Save();
+        if (!config.TrySave(out var error))
+        {
+            config.SelectedVersion = previous;
+            // 实例已经提交且完整，保留它和安装包；下次可从列表手动选择。
+            throw new IOException("实例已安装，但保存选中项失败；安装包已保留：" + error);
+        }
 
         progress?.Report(new InstallProgress(100, $"整合包导入完成：{installed}"));
         AppLog.Info($"modpack imported: {filePath} -> {installed}");
@@ -607,17 +631,6 @@ public static class ModpackImporter
             : new Progress<InstallProgress>(p =>
                 parent.Report(new InstallProgress(
                     from + (to - from) * Math.Clamp(p.Percent, 0, 100) / 100.0, p.Message)));
-
-    private static string UniqueName(string baseName)
-    {
-        var name = baseName;
-        var index = 2;
-
-        while (Directory.Exists(Path.Combine(GamePaths.VersionsDir, name)))
-            name = $"{baseName}-{index++}";
-
-        return name;
-    }
 
     private static string SafeName(string value)
     {

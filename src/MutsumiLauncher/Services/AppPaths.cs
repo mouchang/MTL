@@ -9,7 +9,7 @@ namespace MutsumiLauncher.Services;
 /// 便携版和安装版的数据都跟程序在一起，卸载时一并处理，C 盘不留东西。
 ///
 /// 想让数据放到别处时，改安装目录下的 data-root.txt（设置页会自动写），
-/// 里面写一行目标路径即可 —— 这个文件必须在读配置之前就能定位新位置。
+    /// 里面写一行目标路径即可 —— 这个文件必须在读配置之前就能定位新位置。
 /// </summary>
 public static class AppPaths
 {
@@ -38,7 +38,8 @@ public static class AppPaths
         }
     }
 
-    public static string DataRoot { get; private set; } = Resolve();
+    public static string DataRoot { get; } = Resolve();
+    public static string? PendingDataRoot => AppConfig.PendingDataRoot;
 
     public static string CacheDir => Path.Combine(DataRoot, "cache");
 
@@ -49,24 +50,30 @@ public static class AppPaths
     /// <summary>把数据目录指到别处（写指针文件），重启后生效。</summary>
     public static void SetDataRoot(string? path)
     {
-        try
+        lock (AppConfig.PersistenceGate)
         {
-            if (string.IsNullOrWhiteSpace(path) ||
-                Path.GetFullPath(path).Equals(Path.GetFullPath(DefaultDataRoot), StringComparison.OrdinalIgnoreCase))
-            {
-                if (File.Exists(PointerFile)) File.Delete(PointerFile);
-            }
-            else
-            {
-                File.WriteAllText(PointerFile, path.Trim());
-            }
+            var target = Path.GetFullPath(string.IsNullOrWhiteSpace(path) ? DefaultDataRoot : path.Trim());
+            SafePaths.ResolveFile(target, "config.json");
+            // 将最新内存配置写到新位置，再更新指针；失败不改变本次运行的路径。
+            var json = System.Text.Json.JsonSerializer.Serialize(AppConfig.Current,
+                new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+            PrepareSwitch(target, PointerFile, json);
+            AppConfig.PendingDataRoot = target;
         }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "write data root pointer");
-        }
+    }
 
-        DataRoot = Resolve();
+    internal static void PrepareSwitch(string target, string pointerFile, string json)
+    {
+        var configPath = SafePaths.ResolveFile(target, "config.json");
+        var previous = File.Exists(configPath) ? File.ReadAllText(configPath) : null;
+        AtomicFile.WriteText(configPath, json);
+        try { AtomicFile.WriteText(pointerFile, target); }
+        catch
+        {
+            if (previous is not null) AtomicFile.WriteText(configPath, previous);
+            else File.Delete(configPath);
+            throw;
+        }
     }
 
     private static string Resolve()

@@ -599,6 +599,7 @@ public partial class SettingsPage : UserControl
     /// <summary>换游戏目录：可选把现有文件一起搬过去，改完需要重启。</summary>
     private async void ChangeGameDir_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanChangePaths()) return;
         var picked = PickFolder("选择新的游戏目录", GamePaths.Root);
         if (picked is null) return;
         if (SamePath(picked, GamePaths.Root) || IsInside(picked, GamePaths.Root) || IsInside(GamePaths.Root, picked))
@@ -616,16 +617,22 @@ public partial class SettingsPage : UserControl
             "要不要一起搬过去？（不搬就留在原地，可以自己删）",
             "一起迁移", "只换目录");
 
-        if (migrate) await MigrateAsync(old, picked, "游戏数据");
-
-        GamePaths.SetRoot(picked);
-        RefreshPaths();
-        Notify("游戏目录已更新，重启启动器后生效");
+        try
+        {
+            _changingPaths = true;
+            if (migrate && !await MigrateAsync(old, picked)) return;
+            GamePaths.SetRoot(picked);
+            RefreshPaths();
+            Notify("游戏目录已保存，重启启动器后生效。旧目录保留，请重启确认后再清理。");
+        }
+        catch (Exception ex) { Notify("更换游戏目录失败：" + ex.Message); }
+        finally { _changingPaths = false; }
     }
 
     /// <summary>换数据目录（配置 / 缓存 / 图标 / 日志）。</summary>
     private async void ChangeDataDir_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanChangePaths()) return;
         var picked = PickFolder("选择新的数据目录", AppPaths.DataRoot);
         if (picked is null) return;
         if (SamePath(picked, AppPaths.DataRoot) || IsInside(picked, AppPaths.DataRoot) || IsInside(AppPaths.DataRoot, picked))
@@ -640,63 +647,56 @@ public partial class SettingsPage : UserControl
 
         var migrate = MessageDialog.Show(Window.GetWindow(this), "更换数据目录",
             $"新目录：{picked}\n\n当前数据 {counts.Files} 个文件（{PathMigrator.FormatSize(counts.Bytes)}）。\n" +
-            "要不要一起搬过去？（不搬的话账号和设置会留在旧目录）",
+            "要不要一起迁移缓存、图标和日志？（账号和设置始终带到新目录，旧目录保留）",
             "一起迁移", "只换目录");
 
-        if (migrate)
+        try
         {
-            await MigrateAsync(old, picked, "应用数据");
+            _changingPaths = true;
+            if (migrate && !await MigrateAsync(old, picked)) return;
+            // 不覆盖另一套启动器的账号配置；取消迁移也需明确检查目标冲突。
+            if (!migrate && Directory.Exists(picked) && Directory.EnumerateFileSystemEntries(picked).Any())
+                throw new IOException("只换目录时请选择空目录，避免覆盖已有配置。");
+            AppPaths.SetDataRoot(picked);
+            RefreshPaths();
+            Notify("数据目录已保存，重启启动器后生效。旧目录保留，请重启确认后再清理。");
         }
-        else
-        {
-            // 只换目录也至少把配置和账号带过去，否则重启后设置全丢
-            CopyConfigFiles(old, picked);
-        }
-
-        AppPaths.SetDataRoot(picked);
-        RefreshPaths();
-        Notify("数据目录已更新，重启启动器后生效");
+        catch (Exception ex) { Notify("更换数据目录失败：" + ex.Message); }
+        finally { _changingPaths = false; }
     }
 
-    private async Task MigrateAsync(string from, string to, string label)
+    private bool _changingPaths;
+
+    private bool CanChangePaths()
     {
-        var task = Task.Run(() => PathMigrator.CopyDirectory(from, to));
+        if (_changingPaths || AppPaths.PendingDataRoot is not null || GamePaths.PendingRoot is not null)
+        {
+            Notify("正在迁移或已有待生效的目录设置，请先完成操作并重启启动器。");
+            return false;
+        }
+        if (GameLauncher.ActiveProcess is not null || DownloadCenter.ActiveCount > 0)
+        {
+            Notify("请先退出游戏并等待下载/安装任务结束，再更换目录。");
+            return false;
+        }
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MTL_GAME_DIR")))
+        {
+            Notify("当前设置了 MTL_GAME_DIR 环境变量，请先移除该覆盖再更换目录。");
+            return false;
+        }
+        return true;
+    }
 
-        while (!task.IsCompleted) await Task.Delay(60);
-
-        var result = await task;
-
+    private async Task<bool> MigrateAsync(string from, string to)
+    {
+        var result = await Task.Run(() => PathMigrator.CopyDirectory(from, to));
         if (!result.Ok)
         {
             MessageDialog.Show(Window.GetWindow(this), "迁移失败", result.Error ?? "未知错误", "知道了", null);
-            return;
+            return false;
         }
 
-        MessageDialog.Show(Window.GetWindow(this), "迁移完成",
-            $"{label}已复制到新位置（{result.Files} 个文件 / {PathMigrator.FormatSize(result.Bytes)}）。\n" +
-            "旧目录没有删除，确认没问题后可以自己清理。",
-            "知道了", null);
-    }
-
-    /// <summary>只换目录时，至少保证新目录里有配置和账号。</summary>
-    private static void CopyConfigFiles(string from, string to)
-    {
-        try
-        {
-            Directory.CreateDirectory(to);
-
-            foreach (var name in new[] { "config.json", "accounts.json" })
-            {
-                var source = Path.Combine(from, name);
-                var target = Path.Combine(to, name);
-
-                if (File.Exists(source) && !File.Exists(target)) File.Copy(source, target);
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "copy config to new data dir");
-        }
+        return true;
     }
 
     private static bool SamePath(string a, string b)
@@ -760,8 +760,8 @@ public partial class SettingsPage : UserControl
 
     private void RefreshPaths()
     {
-        GameDirText.Text = GamePaths.Root;
-        DataDirText.Text = AppPaths.DataRoot;
+        GameDirText.Text = GamePaths.PendingRoot is { } game ? $"{GamePaths.Root} → {game}（重启生效）" : GamePaths.Root;
+        DataDirText.Text = AppPaths.PendingDataRoot is { } data ? $"{AppPaths.DataRoot} → {data}（重启生效）" : AppPaths.DataRoot;
         LogPathText.Text = AppLog.LogPath;
     }
 

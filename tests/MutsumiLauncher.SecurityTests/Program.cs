@@ -12,10 +12,11 @@ var memoryOnly = args.Contains("--memory-only", StringComparer.Ordinal);
 if (!memoryOnly) Directory.CreateDirectory(root);
 var passed = 0;
 var failed = 0;
+var results = new List<string>();
 void Check(string name, Action action)
 {
-    try { action(); passed++; Console.WriteLine("PASS " + name); }
-    catch (Exception ex) { failed++; Console.Error.WriteLine($"FAIL {name}: {ex.GetType().Name}"); }
+    try { action(); passed++; results.Add("PASS " + name); Console.WriteLine(results[^1]); }
+    catch (Exception ex) { failed++; results.Add($"FAIL {name}: {ex.GetType().Name}: {ex.Message}"); Console.Error.WriteLine(results[^1]); }
 }
 void Assert(bool condition) { if (!condition) throw new InvalidOperationException("断言失败"); }
 void Reject(Action action)
@@ -39,6 +40,7 @@ ZipArchive Archive(params string[] names)
 
 try
 {
+    if (!memoryOnly) ReliabilityTests.Run(root, Check);
     Check("合法中文相对路径", () => Assert(SafePaths.ResolveFile(root, "mods/中文.jar").StartsWith(root)));
     foreach (var path in new[] { "../escape", "mods/../../escape", @"mods\..\escape", "C:/escape", @"C:escape", @"\\server\share\file", "/absolute", "mods/file:stream", "mods/CON.jar", "mods/CON .jar", "mods/LPT1.txt", "mods/a.", "mods/a ", "mods//a", "mods/./a", "mods/COM¹.txt", ".", "..", "" })
         Check("拒绝路径 " + path, () => Reject(() => SafePaths.ResolveFile(root, path)));
@@ -172,6 +174,9 @@ finally
 {
     if (!memoryOnly) Directory.Delete(root, recursive: true);
 }
-if (memoryOnly) Console.WriteLine("SKIPPED 3 filesystem tests (--memory-only); run full suite on Windows before release.");
+if (memoryOnly) Console.WriteLine("SKIPPED filesystem tests (--memory-only); run full suite on Windows before release.");
 Console.WriteLine($"Security tests: {passed} passed, {failed} failed");
+var report = Array.IndexOf(args, "--report");
+if (report >= 0 && report + 1 < args.Length)
+    File.WriteAllLines(args[report + 1], results.Append($"Security tests: {passed} passed, {failed} failed"));
 return failed == 0 ? 0 : 1;
