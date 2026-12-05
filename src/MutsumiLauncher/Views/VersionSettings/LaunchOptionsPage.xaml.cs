@@ -12,11 +12,13 @@ public partial class LaunchOptionsPage : UserControl, IInstancePage
     private IReadOnlyList<JavaRuntime> _runtimes = [];
     private bool _javaLoaded;
     private bool _suppress;
+    private readonly Controls.LatestOperation _javaLoad = new();
 
     public LaunchOptionsPage()
     {
         InitializeComponent();
         Loaded += async (_, _) => await EnsureJavaAsync();
+        Unloaded += (_, _) => _javaLoad.Cancel();
     }
 
     public void SetInstance(string version)
@@ -24,23 +26,29 @@ public partial class LaunchOptionsPage : UserControl, IInstancePage
         _version = version;
         InstanceHintText.Text = $"这些设置只对「{version}」生效，不影响其他版本。";
         ApplySettings();
+        _javaLoad.Cancel();
         _ = EnsureJavaAsync();
     }
 
     private async Task EnsureJavaAsync()
     {
         if (_javaLoaded) return;
-        _javaLoaded = true;
+        var operation = _javaLoad.Begin();
 
         JavaInfoText.Text = "正在检测本机 Java…";
 
         try
         {
-            _runtimes = await JavaDetector.DetectAsync();
+            var runtimes = await Task.Run(() => JavaDetector.DetectAsync(operation.Token), operation.Token);
+            if (!operation.IsCurrent) return;
+            _runtimes = runtimes;
+            _javaLoaded = true;
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             AppLog.Error(ex, "detect java");
+            if (!operation.IsCurrent) return;
             _runtimes = [];
         }
 

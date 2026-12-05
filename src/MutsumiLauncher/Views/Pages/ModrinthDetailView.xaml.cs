@@ -119,14 +119,48 @@ public partial class ModrinthDetailView : UserControl
     private readonly Stack<(ModrinthItem Item, string? GameVersion)> _history = new();
     private Action? _onBack;
     private Action<string>? _toast;
+    private readonly Controls.LatestOperation _load = new();
+    private readonly Controls.LatestOperation _dependencies = new();
+    private readonly Controls.LatestOperation _dependencyNavigation = new();
 
     public ModrinthDetailView()
     {
         InitializeComponent();
+        Unloaded += (_, _) => { _load.Cancel(); _dependencies.Cancel(); _dependencyNavigation.Cancel(); Loading.IsActive = false; };
     }
 
     public async Task LoadAsync(ModrinthItem item, string? initialGameVersion, Action onBack,
         Action<string> toast, string? targetInstance = null)
+    {
+        var operation = _load.Begin();
+        _dependencies.Cancel();
+        _dependencyNavigation.Cancel();
+        _project = null;
+        _versions = [];
+        _selectedGameVersion = null;
+        _loaderFilter = string.Empty;
+        IconImage.Source = null;
+        IconBorder.Visibility = Visibility.Collapsed;
+        ChineseTitleText.Visibility = Visibility.Collapsed;
+        McmodButton.Visibility = Visibility.Collapsed;
+        MetaText.Text = string.Empty;
+        FileList.ItemsSource = null;
+        _filteredRows = [];
+        _visibleRows = [];
+        TabPanel.Children.Clear();
+        LoaderRow.Visibility = Visibility.Collapsed;
+        try { await LoadCoreAsync(item, initialGameVersion, onBack, toast, targetInstance, operation); }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex, "resource detail");
+            if (operation.IsCurrent) BreadcrumbText.Text = "加载失败：" + ex.Message;
+        }
+        finally { if (operation.IsCurrent) Loading.IsActive = false; }
+    }
+
+    private async Task LoadCoreAsync(ModrinthItem item, string? initialGameVersion, Action onBack,
+        Action<string> toast, string? targetInstance, Controls.LatestOperation.Lease operation)
     {
         _item = item;
         _targetInstance = targetInstance;
@@ -148,15 +182,8 @@ public partial class ModrinthDetailView : UserControl
         DescriptionText.Text = item.Description;
         InitialText.Text = item.Initial;
 
-        if (!string.IsNullOrWhiteSpace(item.IconUrl))
-        {
-            var iconPath = await IconCache.EnsureAsync(item.IconUrl!, item.ProjectId);
-            if (iconPath is not null)
-            {
-                IconImage.Source = new BitmapImage(new Uri(iconPath));
-                IconBorder.Visibility = Visibility.Visible;
-            }
-        }
+        _ = LoadIconAsync(item, operation);
+        ExternalButton.Content = item.Platform == ResourcePlatform.CurseForge ? "转到 CurseForge" : "转到 Modrinth";
 
         // 这次打开之前已经拿过数据：先把缓存渲染出来，用户看不到转圈，
         // 网络请求在后台继续跑，回来后再纠偏。
@@ -184,9 +211,10 @@ public partial class ModrinthDetailView : UserControl
 
         try
         {
-            _project = await ResourceService.GetProjectAsync(item.Platform, item.ProjectId,
-                item.Hit.ProjectType);
-            _versions = await ResourceService.GetVersionsAsync(item.Platform, item.ProjectId);
+            var result = await new ResourceDetails().LoadAsync(new(item.Platform, item.ProjectId, item.Hit.ProjectType), operation.Token);
+            if (!operation.IsCurrent) return;
+            _project = result.Project;
+            _versions = result.Versions;
 
             CollectLoaders();
 
@@ -227,15 +255,25 @@ public partial class ModrinthDetailView : UserControl
                 ApplyFilter(null);
             }
         }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "resource detail");
-            BreadcrumbText.Text = "加载失败：" + ex.Message;
-        }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { throw; }
         finally
         {
-            Loading.IsActive = false;
+            if (operation.IsCurrent) Loading.IsActive = false;
         }
+    }
+
+    private async Task LoadIconAsync(ModrinthItem item, Controls.LatestOperation.Lease operation)
+    {
+        if (string.IsNullOrWhiteSpace(item.IconUrl)) return;
+        try
+        {
+            var path = await IconCache.EnsureAsync(item.IconUrl, $"{item.Platform}-{item.ProjectId}", operation.Token);
+            if (!operation.IsCurrent || path is null) return;
+            IconImage.Source = new BitmapImage(new Uri(path));
+            IconBorder.Visibility = Visibility.Visible;
+        }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
+        catch (Exception ex) { AppLog.Error(ex, "resource detail icon"); }
     }
 
     private static string BuildMeta(ModrinthProject project, ResourcePlatform platform)
@@ -372,12 +410,13 @@ public partial class ModrinthDetailView : UserControl
     /// </summary>
     private async Task LoadDependenciesForVisibleAsync()
     {
+        var operation = _dependencies.Begin();
         var platform = _item?.Platform ?? ResourcePlatform.Modrinth;
         var projectType = _item?.Hit.ProjectType ?? "mod";
 
         var targets = _visibleRows
             .Take(DependencyPrefetchRows)
-            .Select(row => (Row: row, Deps: RequiredDependencies(row)))
+            .Select(row => (Row: row, Deps: ResourceDependencies.RequiredIds(row.Version)))
             .Where(target => target.Deps.Count > 0)
             .ToList();
 
@@ -390,8 +429,9 @@ public partial class ModrinthDetailView : UserControl
 
         try
         {
-            projects = await ResourceService.GetProjectsAsync(platform, ids, projectType);
+            projects = await ResourceService.GetProjectsAsync(platform, ids, projectType, operation.Token);
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             AppLog.Error(ex, "batch dependency projects");
@@ -399,47 +439,36 @@ public partial class ModrinthDetailView : UserControl
         }
 
         // 1. 立刻贴标签：名字拿不到就先用项目 ID，比空白强
-        Dispatcher.Invoke(() =>
+        if (!operation.IsCurrent) return;
+        foreach (var (row, deps) in targets)
         {
-            foreach (var (row, deps) in targets)
+            foreach (var projectId in deps)
             {
-                foreach (var projectId in deps)
+                if (row.Dependencies.Any(chip => chip.ProjectId == projectId)) continue;
+                projects.TryGetValue(projectId, out var project);
+                var english = project?.Title ?? projectId;
+                var chinese = McmodIndex.ChineseFor(project?.Slug, english);
+                row.Dependencies.Add(new DependencyChip
                 {
-                    if (row.Dependencies.Any(chip => chip.ProjectId == projectId)) continue;
-
-                    projects.TryGetValue(projectId, out var project);
-
-                    var english = project?.Title ?? projectId;
-                    var chinese = McmodIndex.ChineseFor(project?.Slug, english);
-
-                    row.Dependencies.Add(new DependencyChip
-                    {
-                        ProjectId = projectId,
-                        Name = string.IsNullOrWhiteSpace(chinese) ? english : chinese,
-                        Tooltip = string.IsNullOrWhiteSpace(chinese) ? english : chinese + "\n" + english,
-                    });
-                }
+                    ProjectId = projectId,
+                    Name = string.IsNullOrWhiteSpace(chinese) ? english : chinese,
+                    Tooltip = string.IsNullOrWhiteSpace(chinese) ? english : chinese + "\n" + english,
+                });
             }
-        });
+        }
 
         // 2. 后台核对：这一版下前置已经没有构建的，说明只是老版本需要，撤掉
-        foreach (var (row, deps) in targets)
-            _ = VerifyDependenciesAsync(platform, row, deps);
+        try
+        {
+            await Parallel.ForEachAsync(targets, new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = operation.Token },
+                async (target, _) => await VerifyDependenciesAsync(platform, target.Row, target.Deps, operation));
+        }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
+        catch (Exception ex) { AppLog.Error(ex, "verify dependencies"); }
     }
 
-    /// <summary>这一版真正要展示的前置：required、去重、排除加载器本体、最多 6 个。</summary>
-    private static List<string> RequiredDependencies(ModrinthFileRow row) =>
-        row.Version.Dependencies
-            .Where(dependency => dependency.DependencyType == "required")
-            .Where(dependency => !string.IsNullOrWhiteSpace(dependency.ProjectId))
-            .Where(dependency => !IsLoaderDependency(dependency.ProjectId!))
-            .Select(dependency => dependency.ProjectId!)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Take(MaxDependenciesPerVersion)
-            .ToList();
-
     private async Task VerifyDependenciesAsync(ResourcePlatform platform, ModrinthFileRow row,
-        IReadOnlyList<string> projectIds)
+        IReadOnlyList<string> projectIds, Controls.LatestOperation.Lease operation)
     {
         var versions = row.Version.GameVersions
             .Where(name => !string.IsNullOrWhiteSpace(name))
@@ -449,17 +478,17 @@ public partial class ModrinthDetailView : UserControl
 
         foreach (var projectId in projectIds)
         {
-            if (await DependencyCoversAsync(platform, projectId, versions)) continue;
+            operation.Token.ThrowIfCancellationRequested();
+            if (await ResourceDependencies.Shared.CoversAsync(platform, projectId, versions, operation.Token)) continue;
 
-            Dispatcher.Invoke(() =>
+            await Dispatcher.InvokeAsync(() =>
             {
+                if (!operation.IsCurrent) return;
                 var chip = row.Dependencies.FirstOrDefault(item => item.ProjectId == projectId);
                 if (chip is not null) row.Dependencies.Remove(chip);
-            });
+            }, System.Windows.Threading.DispatcherPriority.Background, operation.Token);
         }
     }
-
-    private const int MaxDependenciesPerVersion = 6;
 
     /// <summary>只为最前面这么多行预加载前置。</summary>
     private const int DependencyPrefetchRows = 12;
@@ -488,54 +517,18 @@ public partial class ModrinthDetailView : UserControl
         _ = LoadDependenciesForVisibleAsync();
     }
 
-    /// <summary>Fabric API / Quilt API：几乎所有 Mod 都写着，显示出来只会刷屏。</summary>
-    private static bool IsLoaderDependency(string projectId) =>
-        projectId is "P7dR8mSH" or "qvIfYCYJ" or "306612" or "634179"
-        || projectId.Equals("fabric-api", StringComparison.OrdinalIgnoreCase)
-        || projectId.Equals("quilted-fabric-api", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>这个前置在给定游戏版本的任意版本里还有构建吗？查过的按项目缓存。</summary>
-    private async Task<bool> DependencyCoversAsync(ResourcePlatform platform, string projectId,
-        HashSet<string> versions)
-    {
-        var key = $"{platform}:{projectId}";
-
-        if (DependencyVersionCache.TryGetValue(key, out var known))
-            return known.Count == 0 || known.Overlaps(versions);
-
-        HashSet<string> supported;
-
-        try
-        {
-            var list = await ResourceService.GetVersionsAsync(platform, projectId);
-            supported = list
-                .SelectMany(version => version.GameVersions)
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "dependency versions " + projectId);
-            supported = [];
-        }
-
-        DependencyVersionCache[key] = supported;
-        return supported.Count == 0 || supported.Overlaps(versions);
-    }
-
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, HashSet<string>>
-        DependencyVersionCache = new(StringComparer.OrdinalIgnoreCase);
-
     private async void Dependency_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: DependencyChip chip } || _item is null) return;
-
+        var source = _item;
+        var operation = _dependencyNavigation.Begin();
         try
         {
             Loading.IsActive = true;
 
-            var project = await ResourceService.GetProjectAsync(_item.Platform, chip.ProjectId,
-                _item.Hit.ProjectType);
+            var project = await ResourceService.GetProjectAsync(source.Platform, chip.ProjectId,
+                source.Hit.ProjectType, operation.Token);
+            if (!operation.IsCurrent) return;
 
             if (project is null)
             {
@@ -553,22 +546,23 @@ public partial class ModrinthDetailView : UserControl
                 Downloads = project.Downloads,
                 IconUrl = project.IconUrl,
                 Categories = project.Categories,
-                ProjectType = _item.Hit.ProjectType,
+                ProjectType = source.Hit.ProjectType,
             };
 
-            var item = new ModrinthItem { Hit = hit, Platform = _item.Platform };
+            var item = new ModrinthItem { Hit = hit, Platform = source.Platform };
 
-            _history.Push((_item, _currentGameVersion));
+            _history.Push((source, _currentGameVersion));
             await LoadAsync(item, _currentGameVersion, _onBack!, _toast!, _targetInstance);
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             AppLog.Error(ex, "open dependency");
-            _toast?.Invoke("打开前置失败：" + ex.Message);
+            if (operation.IsCurrent) _toast?.Invoke("打开前置失败：" + ex.Message);
         }
         finally
         {
-            Loading.IsActive = false;
+            if (operation.IsCurrent) Loading.IsActive = false;
         }
     }
 
@@ -749,8 +743,7 @@ public partial class ModrinthDetailView : UserControl
             Directory.CreateDirectory(directory);
 
             // 行业惯例就是系统保存对话框，不自己造轮子。
-            // 关键是必须传 owner：主窗口是 AllowsTransparency 的分层窗口，
-            // 不指定 owner 时系统对话框可能被压在下面，看起来像「点了没反应」。
+            // 传 owner，避免系统对话框落到主窗口后面。
             var dialog = new Microsoft.Win32.SaveFileDialog
             {
                 Title = "确认安装位置",
@@ -774,77 +767,18 @@ public partial class ModrinthDetailView : UserControl
             var targetDirectory = Path.GetDirectoryName(dialog.FileName) ?? directory;
             var chosenName = Path.GetFileName(dialog.FileName);
 
-            var isPack = _item.Hit.ProjectType == "modpack";
-            row = new ModrinthFileRow
+            var request = ResourceInstallRequest.Capture(row.Version.Name, row.File, targetDirectory,
+                chosenName, _item.Hit.ProjectType == "modpack");
+            var result = await new ResourceInstallation().RunAsync(task, request);
+            if (result.Succeeded)
             {
-                Version = System.Text.Json.JsonSerializer.Deserialize<ModrinthVersion>(System.Text.Json.JsonSerializer.Serialize(row.Version))!,
-                File = System.Text.Json.JsonSerializer.Deserialize<ModrinthFile>(System.Text.Json.JsonSerializer.Serialize(row.File))!,
-            };
-            task.RetryAction = () => RetryFileAsync(row, targetDirectory, chosenName, isPack);
-            await InstallChosenFileAsync(task, row, targetDirectory, chosenName, isPack);
+                _toast?.Invoke(result.Instance is { } instance ? $"整合包已安装：{instance}" : $"{request.Title} 安装完成");
+            }
+            else _toast?.Invoke(result.Cancelled ? "已取消安装" : "安装失败：" + result.Error);
         }
         catch (OperationCanceledException) { DownloadCenter.Cancelled(task, "已取消安装"); }
         catch (Exception ex) { AppLog.Error(ex, "choose install file"); DownloadCenter.Fail(task, "失败：" + ex.Message); }
         finally { _installing = false; }
-    }
-
-    private async Task RetryFileAsync(ModrinthFileRow row, string directory, string name, bool isPack)
-    {
-        var task = DownloadCenter.Begin($"安装 {row.Version.Name}");
-        task.RetryAction = () => RetryFileAsync(row, directory, name, isPack);
-        await InstallChosenFileAsync(task, row, directory, name, isPack);
-    }
-
-    private async Task InstallChosenFileAsync(DownloadTask task, ModrinthFileRow row,
-        string targetDirectory, string chosenName, bool isPack)
-    {
-        try
-        {
-            using var operation = DataOperationGate.EnterOperation();
-
-            // 进度：按已收字节 / 总大小换算百分比
-            var total = row.File.Size > 0 ? row.File.Size : 0;
-            var progress = new Progress<DownloadProgress>(p =>
-            {
-                var percent = total > 0 ? Math.Clamp(p.Received * 100.0 / total, 0, 100) : 0;
-                var speed = p.BytesPerSecond > 0 ? $" · {FormatSpeed((long)p.BytesPerSecond)}" : string.Empty;
-
-                // 带上已收字节，面板才能算出总下载速度
-                DownloadCenter.Report(task, $"正在下载… {percent:0}%{speed}", percent, p.Received);
-            });
-
-            var downloaded = await ResourceService.DownloadAsync(row.File, targetDirectory, chosenName,
-                progress, task.Token);
-
-            // 整合包：下载完直接安装，不用再手动去「安装已有整合包」里选一次
-            if (isPack)
-            {
-                DownloadCenter.Report(task, "正在安装整合包…", 0);
-
-                var packProgress = new Progress<InstallProgress>(p =>
-                    DownloadCenter.Report(task, p.Message, p.Percent));
-
-                var instance = await ModpackImporter.ImportAsync(downloaded, packProgress, task.Token);
-                DownloadCenter.Complete(task, $"已安装整合包 {instance}");
-                _toast?.Invoke($"整合包已安装：{instance}");
-                (Window.GetWindow(this) as MainWindow)?.RefreshInstances();
-                return;
-            }
-
-            DownloadCenter.Complete(task, "已安装");
-            _toast?.Invoke($"{row.Version.Name} 安装完成");
-        }
-        catch (OperationCanceledException)
-        {
-            DownloadCenter.Cancelled(task, "已取消安装");
-            _toast?.Invoke("已取消安装");
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "modrinth install");
-            DownloadCenter.Fail(task, "失败：" + ex.Message);
-            _toast?.Invoke("安装失败：" + ex.Message);
-        }
     }
 
     private static string FolderFor(string projectType) => projectType switch
@@ -878,6 +812,7 @@ public partial class ModrinthDetailView : UserControl
 
     private async void Back_Click(object sender, RoutedEventArgs e)
     {
+        _dependencyNavigation.Cancel();
         if (_history.Count > 0)
         {
             var previous = _history.Pop();
@@ -885,6 +820,8 @@ public partial class ModrinthDetailView : UserControl
             return;
         }
 
+        _load.Cancel();
+        _dependencies.Cancel();
         _onBack?.Invoke();
     }
 
@@ -943,13 +880,6 @@ public partial class ModrinthDetailView : UserControl
 
         return name;
     }
-
-    private static string FormatSpeed(long bytesPerSecond) => bytesPerSecond switch
-    {
-        >= 1024L * 1024 => $"{bytesPerSecond / 1024.0 / 1024:0.#} MB/s",
-        >= 1024 => $"{bytesPerSecond / 1024.0:0.#} KB/s",
-        _ => $"{bytesPerSecond} B/s",
-    };
 
     private string? _mcmodUrl;
 

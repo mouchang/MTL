@@ -28,8 +28,11 @@ internal static class ModFileInspection
         catch (UnauthorizedAccessException) { return new Metadata(string.Empty, string.Empty, string.Empty); }
     }
 
-    internal static (string Sha1, uint Fingerprint) HashOf(string path)
-        => Cached(HashCache, path, () => (FileIntegrity.Sha1Of(path).ToLowerInvariant(), CurseForgeClient.ComputeFingerprint(path)));
+    internal static (string Sha1, uint Fingerprint) HashOf(string path, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        return Cached(HashCache, path, () => (FileIntegrity.Sha1Of(path, token).ToLowerInvariant(), CurseForgeClient.ComputeFingerprint(path, token)));
+    }
 
     private static T Cached<T>(Dictionary<string, Entry<T>> cache, string path, Func<T> read)
     {

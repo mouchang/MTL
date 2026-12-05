@@ -25,7 +25,14 @@ public partial class CommunitySearchView : UserControl
 
     /// <summary>CurseForge 慢的时候会在后台补抓，用剩下的补刷次数控制自动刷新。</summary>
 
-    private CancellationTokenSource? _curseForgeRefresh;
+    private readonly Controls.LatestOperation _search = new();
+    private readonly Controls.LatestOperation _prefetch = new();
+    private readonly Controls.LatestOperation _refresh = new();
+    private readonly Controls.LatestOperation _categories = new();
+    private readonly Controls.LatestOperation _versions = new();
+    private readonly Controls.LatestOperation _preset = new();
+    private ResourceSearchRequest? _request;
+    private bool _resumeSearch;
 
     /// <summary>CurseForge 补刷的重试状态（按页重置）。</summary>
     private int _cfRefreshPage = -1;
@@ -37,11 +44,29 @@ public partial class CommunitySearchView : UserControl
     public CommunitySearchView()
     {
         InitializeComponent();
+        Unloaded += (_, _) =>
+        {
+            _resumeSearch = true;
+            _search.Cancel(); _prefetch.Cancel(); _refresh.Cancel();
+            _categories.Cancel(); _versions.Cancel(); _preset.Cancel();
+            _prefetchedPage = -1;
+            _prefetching = false;
+            Loading.IsActive = false;
+        };
+        Loaded += (_, _) =>
+        {
+            if (!_resumeSearch) return;
+            _resumeSearch = false;
+            _ = LoadCategoriesAsync();
+            _ = LoadVersionsAsync();
+            _ = RunSearchAsync(_page);
+        };
     }
 
     /// <summary>按分类切换标题、搜索占位与筛选条件，并立即拉一次 Modrinth。</summary>
     public void Configure(string kind, string title)
     {
+        _preset.Cancel();
         _kind = kind;
         _projectType = ProjectTypeOf(kind);
 
@@ -59,6 +84,7 @@ public partial class CommunitySearchView : UserControl
         InstallPackButton.Visibility = kind == "pack" ? Visibility.Visible : Visibility.Collapsed;
 
         SearchNameBox.Text = string.Empty;
+        TypeCombo.SelectedIndex = 0;
         _page = 0;
 
         // 换分类先清空旧结果：否则新分类的标题下面会先显示上一个分类的卡片
@@ -85,9 +111,12 @@ public partial class CommunitySearchView : UserControl
     /// <summary>「类型」下拉：按平台标签动态填充（Modrinth 的分类接口）。</summary>
     private async Task LoadCategoriesAsync()
     {
+        var operation = _categories.Begin();
+        var projectType = _projectType;
         try
         {
-            var categories = await ResourceService.GetCategoriesAsync(_projectType);
+            var categories = await ResourceService.GetCategoriesAsync(projectType, operation.Token);
+            if (!operation.IsCurrent) return;
 
             var loaded = TypeCombo.SelectedItem as ComboBoxItem;
             var current = loaded?.Tag as string ?? string.Empty;
@@ -119,6 +148,7 @@ public partial class CommunitySearchView : UserControl
 
             TypeCombo.SelectedIndex = index;
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             AppLog.Error(ex, "load categories");
@@ -135,7 +165,9 @@ public partial class CommunitySearchView : UserControl
 
     private async Task ApplyPresetAsync()
     {
+        var operation = _preset.Begin();
         await LoadVersionsAsync();
+        if (!operation.IsCurrent) return;
 
         if (!string.IsNullOrWhiteSpace(_presetGameVersion))
         {
@@ -233,35 +265,28 @@ public partial class CommunitySearchView : UserControl
 
         _prefetching = true;
         _prefetchedPage = nextPage;
-
-        var platform = SourcePlatform();
-        var query = SearchNameBox.Text.Trim();
-        var projectType = _projectType;
-        var gameVersion = GameVersion();
-        var loader = Loader();
-        var category = Category();
-        var sort = SortOption();
-
-        _ = Task.Run(async () =>
+        var request = _request;
+        if (request is null) { _prefetching = false; return; }
+        var operation = _prefetch.Begin();
+        _ = PrefetchAsync();
+        async Task PrefetchAsync()
         {
             try
             {
-                await ResourceService.SearchAsync(platform, query, projectType, gameVersion, loader,
-                    category, nextPage, PageSize, sort);
+                await request.LoadAsync(nextPage, PageSize, operation.Token);
             }
+            catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
             catch (Exception ex)
             {
                 AppLog.Error(ex, "prefetch next page");
+                if (operation.IsCurrent) _prefetchedPage = -1;
             }
             finally
             {
-                _prefetching = false;
+                if (operation.IsCurrent) _prefetching = false;
             }
-        });
+        }
     }
-
-    /// <summary>搜索代次：慢请求回来时如果已经有更新的请求，就丢掉这批结果。</summary>
-    private int _searchGeneration;
 
     private ScrollViewer? _resultsScroller;
     private int _prefetchedPage = -1;
@@ -278,19 +303,29 @@ public partial class CommunitySearchView : UserControl
 
     private async Task RunSearchAsync(int page = 0)
     {
-        var generation = ++_searchGeneration;
+        var operation = _search.Begin();
+        _refresh.Cancel();
+        _prefetch.Cancel();
+        _prefetching = false;
+        _prefetchedPage = -1;
+        var request = new ResourceSearchRequest(SourcePlatform(), SearchNameBox.Text.Trim(), _projectType,
+            GameVersion(), Loader(), Category(), SortOption());
+        if (request != _request)
+        {
+            _cfRefreshPage = -1;
+            _cfRefreshAttempt = 0;
+            _prefetchedPage = -1;
+        }
+        _request = request;
         _page = Math.Max(0, page);
         Loading.IsActive = true;
 
-        var platform = SourcePlatform();
-
         try
         {
-            var result = await ResourceService.SearchAsync(platform, SearchNameBox.Text.Trim(),
-                _projectType, GameVersion(), Loader(), Category(), _page, PageSize, SortOption());
+            var result = await request.LoadAsync(_page, PageSize, operation.Token);
 
             // 翻页点得太快时，前一次（更慢的）请求可能后返回 —— 别让它覆盖当前页
-            if (generation != _searchGeneration) return;
+            if (!operation.IsCurrent) return;
 
             _totalHits = result.Total;
             _pageCount = result.PageCount;
@@ -311,7 +346,7 @@ public partial class CommunitySearchView : UserControl
                 .ToList();
 
             ResultsList.ItemsSource = items;
-            _ = LoadIconsAsync(items);
+            _ = LoadIconsAsync(items, operation);
 
 
             // 翻页后回到顶部，不然还停在上一页的底部
@@ -332,10 +367,11 @@ public partial class CommunitySearchView : UserControl
             if (result.CurseForgePending) ScheduleCurseForgeRefresh(page);
             else if (_cfRefreshPage == page) _cfRefreshAttempt = 0;
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             AppLog.Error(ex, "community search");
-            if (generation != _searchGeneration) return;
+            if (!operation.IsCurrent) return;
 
             ResultsList.ItemsSource = null;
             StatusText.Text = "搜索失败：" + ex.Message;
@@ -344,7 +380,7 @@ public partial class CommunitySearchView : UserControl
         finally
         {
             // 只有「当前这一代」请求才关掉 loading，否则慢请求会把新请求的转圈提前关掉
-            if (generation == _searchGeneration) Loading.IsActive = false;
+            if (operation.IsCurrent) Loading.IsActive = false;
         }
     }
 
@@ -364,33 +400,25 @@ public partial class CommunitySearchView : UserControl
 
         if (_cfRefreshAttempt >= 6) return;
 
-        _curseForgeRefresh?.Cancel();
-        _curseForgeRefresh = new CancellationTokenSource();
-        var token = _curseForgeRefresh.Token;
+        var operation = _refresh.Begin();
+        var request = _request;
 
         // 1.2s → 2.4s → 4.8s …（上限 8s），越往后越不急
         var delayMs = Math.Min(8000, 1200 * Math.Pow(2, _cfRefreshAttempt));
 
-        _ = Task.Run(async () =>
+        _ = RefreshAsync();
+        async Task RefreshAsync()
         {
             try
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(delayMs), token);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
-            await Dispatcher.InvokeAsync(async () =>
-            {
-                if (token.IsCancellationRequested || _page != page) return;
-                if (_cfRefreshAttempt >= 6) return;
-
+                await Task.Delay(TimeSpan.FromMilliseconds(delayMs), operation.Token);
+                if (!operation.IsCurrent || _page != page || request != _request || _cfRefreshAttempt >= 6) return;
                 _cfRefreshAttempt++;
                 await RunSearchAsync(page);
-            });
-        }, token);
+            }
+            catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
+            catch (Exception ex) { AppLog.Error(ex, "refresh community search"); }
+        }
     }
 
     private void BuildPageBar()
@@ -462,9 +490,11 @@ public partial class CommunitySearchView : UserControl
     /// <summary>版本下拉来源于 Modrinth 的 game_version 标签。</summary>
     private async Task LoadVersionsAsync()
     {
+        var operation = _versions.Begin();
         try
         {
-            var tags = await _client.GetGameVersionTagsAsync();
+            var tags = await _client.GetGameVersionTagsAsync(operation.Token);
+            if (!operation.IsCurrent) return;
             if (tags.Count == 0) return;
 
             var releases = tags
@@ -493,34 +523,33 @@ public partial class CommunitySearchView : UserControl
                 if (index > 0) VersionCombo.SelectedIndex = index;
             }
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             AppLog.Error(ex, "modrinth game versions");
         }
     }
 
-    private static async Task LoadIconsAsync(IReadOnlyList<SearchResultCard> cards)
+    private static async Task LoadIconsAsync(IReadOnlyList<SearchResultCard> cards, Controls.LatestOperation.Lease operation)
     {
-        using var semaphore = new SemaphoreSlim(6);
-
-        var tasks = cards
-            .SelectMany(card => card.Items)
-            .Where(item => !string.IsNullOrWhiteSpace(item.IconUrl))
-            .Select(async item =>
-            {
-                await semaphore.WaitAsync();
-                try
+        try
+        {
+            using var semaphore = new SemaphoreSlim(6);
+            var tasks = cards.SelectMany(card => card.Items).Where(item => !string.IsNullOrWhiteSpace(item.IconUrl))
+                .Select(async item =>
                 {
-                    var path = await IconCache.EnsureAsync(item.IconUrl!, item.ProjectId);
-                    if (path is not null) item.IconPath = path;
-                }
-                finally
-                {
-                    semaphore.Release();
-                }
-            });
-
-        await Task.WhenAll(tasks);
+                    await semaphore.WaitAsync(operation.Token);
+                    try
+                    {
+                        var path = await IconCache.EnsureAsync(item.IconUrl!, $"{item.Platform}-{item.ProjectId}", operation.Token);
+                        if (operation.IsCurrent && path is not null) item.IconPath = path;
+                    }
+                    finally { semaphore.Release(); }
+                });
+            await Task.WhenAll(tasks);
+        }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
+        catch (Exception ex) { AppLog.Error(ex, "community icons"); }
     }
 
     private const string AllVersionsLabel = "全部（也可自行输入）";

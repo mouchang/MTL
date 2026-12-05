@@ -588,10 +588,11 @@ public sealed class CurseForgeClient
     }
 
     /// <summary>CurseForge 文件指纹（MurmurHash2，seed=1，忽略空白字符）。</summary>
-    public static uint ComputeFingerprint(string path)
+    public static uint ComputeFingerprint(string path, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         using var stream = File.OpenRead(path);
-        var length = CountFingerprintBytes(stream);
+        var length = CountFingerprintBytes(stream, cancellationToken);
 
         stream.Position = 0;
 
@@ -606,6 +607,7 @@ public sealed class CurseForgeClient
 
         while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (var i = 0; i < read; i++)
             {
                 var value = buffer[i];
@@ -638,10 +640,11 @@ public sealed class CurseForgeClient
         h *= m;
         h ^= h >> 15;
 
+        cancellationToken.ThrowIfCancellationRequested();
         return h;
     }
 
-    private static uint CountFingerprintBytes(Stream stream)
+    private static uint CountFingerprintBytes(Stream stream, CancellationToken cancellationToken)
     {
         var buffer = new byte[81920];
         uint count = 0;
@@ -649,6 +652,7 @@ public sealed class CurseForgeClient
 
         while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (var i = 0; i < read; i++)
             {
                 var value = buffer[i];

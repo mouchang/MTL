@@ -14,11 +14,13 @@ public partial class SavesPage : UserControl, IInstancePage
     private List<SaveWorldItem> _items = [];
     private bool _busy;
     private CancellationTokenSource? _cancellation;
+    private readonly Controls.LatestOperation _reload = new();
 
     public SavesPage()
     {
         InitializeComponent();
-        Unloaded += (_, _) => _cancellation?.Cancel();
+        Unloaded += (_, _) => { _cancellation?.Cancel(); _reload.Cancel(); };
+        Loaded += (_, _) => { if (!string.IsNullOrWhiteSpace(_version)) _ = ReloadAsync(); };
     }
 
     private string GameDir => InstanceService.GameDirFor(_version);
@@ -43,6 +45,7 @@ public partial class SavesPage : UserControl, IInstancePage
         if (string.IsNullOrWhiteSpace(_version)) return;
 
         var version = _version;
+        var operation = _reload.Begin();
         var savesDir = SavesDir;
         var backupsDir = BackupsDir;
 
@@ -51,18 +54,24 @@ public partial class SavesPage : UserControl, IInstancePage
         try
         {
             // 世界可能很大，统计大小／读 level.dat 都放后台，别卡住界面
-            items = await Task.Run(() => SavesService.List(savesDir)
-                .Select(world => SaveWorldItem.Create(world,
-                    SavesService.ListBackups(backupsDir, world.Folder).Count))
-                .ToList());
+            items = await Task.Run(() =>
+            {
+                operation.Token.ThrowIfCancellationRequested();
+                return SavesService.List(savesDir).Select(world =>
+                {
+                    operation.Token.ThrowIfCancellationRequested();
+                    return SaveWorldItem.Create(world, SavesService.ListBackups(backupsDir, world.Folder).Count);
+                }).ToList();
+            }, operation.Token);
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             AppLog.Error(ex, "load saves");
             items = [];
         }
 
-        if (!string.Equals(version, _version, StringComparison.Ordinal)) return;
+        if (!operation.IsCurrent || !string.Equals(version, _version, StringComparison.Ordinal)) return;
 
         _items = items;
         ApplyFilter();

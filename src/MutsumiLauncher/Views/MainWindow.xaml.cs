@@ -26,9 +26,11 @@ public partial class MainWindow : Window
 
         _downloadRefresh = new Controls.UiRefreshQueue(Dispatcher, UpdateDownloadFloater);
         DownloadCenter.Changed += _downloadRefresh.Request;
+        ResourceInstallation.InstanceInstalled += OnResourceInstanceInstalled;
         Closed += (_, _) =>
         {
             DownloadCenter.Changed -= _downloadRefresh.Request;
+            ResourceInstallation.InstanceInstalled -= OnResourceInstanceInstalled;
             _downloadRefresh.Dispose();
             _toastTimer.Stop();
         };
@@ -78,6 +80,9 @@ public partial class MainWindow : Window
         };
         SizeChanged += (_, _) => UpdateShellClip();
     }
+
+    private void OnResourceInstanceInstalled(string instance)
+        => Dispatcher.BeginInvoke(new Action(RefreshInstances));
 
     protected override void OnPreviewMouseDown(MouseButtonEventArgs e)
     {

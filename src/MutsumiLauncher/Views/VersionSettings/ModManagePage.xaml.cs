@@ -26,7 +26,7 @@ public partial class ModManagePage : UserControl, IInstancePage
     /// <summary>下次重建列表后回到第 1 行（更新完成时置位）。</summary>
     private bool _scrollTopPending;
     private CancellationTokenSource? _presentation;
-    private int _checkGeneration;
+    private readonly Controls.LatestOperation _updateCheck = new();
 
     public ModManagePage()
     {
@@ -39,7 +39,7 @@ public partial class ModManagePage : UserControl, IInstancePage
         };
         Unloaded += (_, _) =>
         {
-            _checkGeneration++;
+            _updateCheck.Cancel();
             _presentation?.Cancel();
             _presentation?.Dispose();
             _presentation = null;
@@ -138,7 +138,7 @@ public partial class ModManagePage : UserControl, IInstancePage
     public void Refresh()
     {
         if (string.IsNullOrWhiteSpace(_version)) return;
-        _checkGeneration++;
+        _updateCheck.Cancel();
         StopBusy();
 
         var dir = ModsDir;
@@ -234,289 +234,50 @@ public partial class ModManagePage : UserControl, IInstancePage
 
     private async Task CheckUpdatesAsync()
     {
-        var generation = ++_checkGeneration;
-        var snapshot = _items;
-        var owner = Window.GetWindow(this) as MainWindow;
-
         if (string.IsNullOrWhiteSpace(_version)) return;
-
         var info = InstanceService.GetInfo(_version);
         if (info.Loader.Equals("原版", StringComparison.OrdinalIgnoreCase))
         {
-            owner?.ShowToast("原版实例没有加载器，无法检查 Mod 更新。");
+            Toast("原版实例没有加载器，无法检查 Mod 更新。");
             return;
         }
-
-        AppLog.Info($"check updates: version={_version} loader={info.Loader} items={_items.Count}");
-
-        var sha1Map = new System.Collections.Concurrent.ConcurrentDictionary<string, ModFileItem>(
-            StringComparer.OrdinalIgnoreCase);
-        var fingerprintMap = new System.Collections.Concurrent.ConcurrentDictionary<uint, ModFileItem>();
-
-        // 哈希是纯本地 CPU 活，串行算几百个 jar 会明显拖慢检查；按 4 路并行
-        await Task.Run(() => Parallel.ForEach(snapshot,
-            new ParallelOptions { MaxDegreeOfParallelism = 4 }, item =>
-            {
-                try
-                {
-                    var (sha1, fingerprint) = ModFileInspection.HashOf(item.FullPath);
-
-                    sha1Map.TryAdd(sha1, item);
-                    if (fingerprint != 0) fingerprintMap.TryAdd(fingerprint, item);
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Error(ex, "hash mod " + item.FileName);
-                }
-            }));
-        if (generation != _checkGeneration) return;
-
-        AppLog.Info($"check updates: hashed={sha1Map.Count} fingerprints={fingerprintMap.Count}");
-
-        if (sha1Map.Count == 0)
-        {
-            owner?.ShowToast("没有可检查的 Mod。");
-            return;
-        }
-
-        owner?.ShowToast("正在检查 Mod 更新…");
+        var operation = _updateCheck.Begin();
+        var snapshot = _items.ToDictionary(item => item.FullPath, StringComparer.OrdinalIgnoreCase);
+        Toast("正在检查 Mod 更新…");
         StartBusy();
-
-        var queries = await Task.Run(() => BuildModrinthQueries(sha1Map, info));
-        if (generation != _checkGeneration) return;
-        var modrinth = new ModrinthClient();
-        var curseForge = new CurseForgeClient();
-
-        // 两个平台并行查：原来是 Modrinth 等完再查 CurseForge，串行等两轮网络。
-        // 参考 PCL-CE：两个平台各开一个线程分别查。
-        var modrinthTask = Task.Run(() => modrinth.CheckUpdatesIndividualAsync(queries));
-        var curseForgeTask = Task.Run(() => CheckCurseForgeAsync(curseForge, fingerprintMap, info));
-
-        var found = 0;
-        var matchedFiles = 0;
-
         try
         {
-            await Task.WhenAll(modrinthTask, curseForgeTask);
-            if (generation != _checkGeneration) return;
-
-            (found, matchedFiles) = MergeUpdates(sha1Map, modrinthTask.Result,
-                curseForgeTask.Result, info);
+            var result = await new ModUpdateDiscovery().FindAsync(snapshot.Values
+                .Select(item => new LocalMod(item.FullPath, item.FileName)).ToArray(),
+                info.GameVersion, info.Loader, operation.Token);
+            if (!operation.IsCurrent) return;
+            foreach (var update in result.Updates)
+            {
+                if (!snapshot.TryGetValue(update.Path, out var item)) continue;
+                if (item.Update is not null && item.Update.DatePublished > update.Version.DatePublished) continue;
+                item.SetUpdate(update.Version);
+                item.ExtraDownloadUrls.Clear();
+                item.ExtraDownloadUrls.AddRange(update.AlternateUrls);
+            }
+            SaveUpdateCache();
+            _scrollTopPending = true;
+            SyncUpdateFilter();
+            var unknown = Math.Max(0, snapshot.Count - result.Matched);
+            var message = result.Updates.Count == 0 ? "未发现可更新的 Mod" : $"发现 {result.Updates.Count} 个可更新的 Mod";
+            if (unknown > 0) message += $"（其余 {unknown} 个未找到新版）";
+            if (result.FailedSources.Count > 0) message += "；部分来源检查失败：" + string.Join("、", result.FailedSources);
+            Toast(message);
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             AppLog.Error(ex, "check updates");
+            if (operation.IsCurrent) Toast("检查更新失败：" + ex.Message);
         }
         finally
         {
-            // 无论成功失败都要收起遮罩，否则界面会一直卡在「检查更新中」
-            if (generation == _checkGeneration) StopBusy();
+            if (operation.IsCurrent) StopBusy();
         }
-
-        if (generation != _checkGeneration) return;
-
-        SaveUpdateCache();
-
-        // 检查完也回到第 1 行（用户预期和更新后一致）
-        _scrollTopPending = true;
-
-        // 有更新才显示筛选标签
-        SyncUpdateFilter();
-
-        MergeDownloadSources();
-
-        var total = _items.Count;
-
-        // 既没在 Modrinth 命中、也没在 CurseForge 命中的，就是查不到来源的
-        var unknown = Math.Max(0, total - matchedFiles);
-
-        var message = found == 0
-            ? (unknown > 0 ? $"所有能识别的 Mod 都是最新的（其余 {unknown} 个未找到新版）" : "所有 Mod 都是最新的")
-            : unknown > 0
-                ? $"发现 {found} 个可更新的 Mod（其余 {unknown} 个未找到新版）"
-                : $"发现 {found} 个可更新的 Mod";
-
-        owner?.ShowToast(message);
-    }
-
-    /// <summary>测试版也参与更新检查（用户要求默认识别）。</summary>
-    private static bool IncludeVersion(string? type) => true;
-
-    /// <summary>把当前的可更新状态写盘，供下次打开列表直接还原。</summary>
-    /// <summary>
-    /// 同一版本经常在两个平台各有一份（同 SHA-1 或同文件名）。
-    /// 把各自的下载地址收集起来互相补充，下载时就能自动换源。
-    /// </summary>
-    private void MergeDownloadSources()
-    {
-        var byKey = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-
-        string? KeyOf(ModFileItem item)
-        {
-            if (item.Update is not { } update) return null;
-
-            var file = update.Files.FirstOrDefault(f => f.Primary) ?? update.Files.FirstOrDefault();
-            if (file is null || string.IsNullOrWhiteSpace(file.Url)) return null;
-
-            return file.Hashes?.Sha1 is { Length: > 0 } sha1
-                ? "sha1:" + sha1
-                : "name:" + file.Filename.ToLowerInvariant();
-        }
-
-        foreach (var item in _items)
-        {
-            if (KeyOf(item) is not { } key || item.Update is not { } update) continue;
-            var file = update.Files.FirstOrDefault(f => f.Primary) ?? update.Files.FirstOrDefault();
-            if (file is null) continue;
-
-            if (!byKey.TryGetValue(key, out var list))
-            {
-                list = [];
-                byKey[key] = list;
-            }
-
-            if (!list.Contains(file.Url, StringComparer.OrdinalIgnoreCase)) list.Add(file.Url);
-        }
-
-        foreach (var item in _items)
-        {
-            if (KeyOf(item) is not { } key) continue;
-            if (!byKey.TryGetValue(key, out var list) || list.Count <= 1) continue;
-
-            item.ExtraDownloadUrls.Clear();
-
-            foreach (var url in list) item.ExtraDownloadUrls.Add(url);
-        }
-
-        var merged = _items.Count(item => item.ExtraDownloadUrls.Count > 1);
-        if (merged > 0) AppLog.Info($"mod updates: {merged} 条合并了多个下载源");
-    }
-
-
-    /// <summary>把本地哈希整理成 Modrinth 逐文件查询用的载荷。</summary>
-    private List<(string Hash, IReadOnlyList<string> Loaders, string? GameVersion)> BuildModrinthQueries(
-        System.Collections.Concurrent.ConcurrentDictionary<string, ModFileItem> sha1Map,
-        InstanceInfo info)
-    {
-        var queries = new List<(string, IReadOnlyList<string>, string?)>();
-
-        foreach (var (hash, item) in sha1Map)
-        {
-            var loader = ModFileInspection.ReadMetadata(item.FullPath).Loader;
-
-            IReadOnlyList<string> loaders = string.IsNullOrWhiteSpace(loader)
-                ? [LoaderKey(info.Loader)]
-                : [LoaderKey(loader)];
-
-            queries.Add((hash, loaders, info.GameVersion));
-        }
-
-        return queries;
-    }
-
-    /// <summary>CurseForge 检查：指纹 → 工程（含 latestFiles）→ 本地文件，三次批量请求。</summary>
-    private static async Task<List<(ModFileItem Item, ModrinthVersion Version)>> CheckCurseForgeAsync(
-        CurseForgeClient client,
-        System.Collections.Concurrent.ConcurrentDictionary<uint, ModFileItem> fingerprintMap,
-        InstanceInfo info)
-    {
-        var result = new List<(ModFileItem, ModrinthVersion)>();
-
-        try
-        {
-            var matches = await client.MatchFingerprintsAsync(fingerprintMap.Keys.ToList());
-
-            AppLog.Info($"curseforge update check: {matches.Count}/{fingerprintMap.Count} 命中");
-
-            if (matches.Count == 0) return result;
-
-            var modIds = matches.Select(match => match.ModId).Distinct().ToList();
-            var fileIds = matches.Select(match => match.FileId).Distinct().ToList();
-
-            var projects = await client.GetModsWithLatestFilesAsync(modIds);
-            var localFiles = await client.GetFilesBatchAsync(fileIds);
-
-            foreach (var match in matches)
-            {
-                if (FindItem(fingerprintMap, match) is not { } item) continue;
-                if (!projects.TryGetValue(match.ModId, out var project)) continue;
-
-                localFiles.TryGetValue(match.FileId, out var local);
-
-                var latest = project.Files
-                    .Where(file => !string.IsNullOrWhiteSpace(file.DownloadUrl))
-                    .Where(file => IsCompatible(file, info.GameVersion, info.Loader))
-                    .Where(file => local is null || IsNewer(file, local))
-                    .Where(file => file.Id != match.FileId)
-                    .OrderByDescending(file => file.FileDate)
-                    .ThenByDescending(file => file.Id)
-                    .FirstOrDefault();
-
-                if (latest is null) continue;
-
-                result.Add((item, new ModrinthVersion
-                {
-                    Name = latest.DisplayName,
-                    VersionNumber = string.IsNullOrWhiteSpace(latest.DisplayName)
-                        ? latest.FileName
-                        : latest.DisplayName,
-                    VersionType = latest.ReleaseType,
-                    DatePublished = latest.FileDate,
-                    GameVersions = latest.GameVersions.ToList(),
-                    Loaders = latest.Loaders.ToList(),
-                    Files =
-                    [
-                        new ModrinthFile
-                        {
-                            Url = latest.DownloadUrl,
-                            Filename = latest.FileName,
-                            Primary = true,
-                            Size = latest.Length,
-                            Hashes = new ModrinthHashes { Sha1 = latest.Sha1 },
-                        },
-                    ],
-                }));
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "curseforge update check");
-        }
-
-        return result;
-    }
-
-    /// <summary>把两个平台的结果合并到列表，返回可更新数量。</summary>
-    private (int Found, int Matched) MergeUpdates(
-        System.Collections.Concurrent.ConcurrentDictionary<string, ModFileItem> sha1Map,
-        Dictionary<string, ModrinthVersion> modrinth,
-        List<(ModFileItem Item, ModrinthVersion Version)> curseForge,
-        InstanceInfo info)
-    {
-        var found = 0;
-        var matched = new HashSet<ModFileItem>();
-
-        AppLog.Info($"modrinth update check: {modrinth.Count}/{sha1Map.Count} 命中");
-
-        foreach (var (hash, version) in modrinth)
-        {
-            if (!sha1Map.TryGetValue(hash, out var item)) continue;
-
-            matched.Add(item);
-
-            if (!IncludeVersion(version.VersionType)) continue;
-            if (MarkUpdate(item, version)) found++;
-        }
-
-        foreach (var (item, version) in curseForge)
-        {
-            matched.Add(item);
-
-            if (!IncludeVersion(version.VersionType)) continue;
-            if (MarkUpdate(item, version)) found++;
-        }
-
-        return (found, matched.Count);
     }
 
     /// <summary>按当前列表重算「可更新」计数与显隐；没有可更新项时自动回到「全部」。</summary>
@@ -577,79 +338,6 @@ public partial class ModManagePage : UserControl, IInstancePage
             AppLog.Error(ex, "save update cache");
         }
     }
-
-    private static bool MarkUpdate(ModFileItem item, ModrinthVersion version)
-    {
-        var current = item.Update;
-
-        if (current is not null && current.DatePublished >= version.DatePublished)
-            return false;
-
-        item.SetUpdate(version);
-        return true;
-    }
-
-    /// <summary>把 CurseForge 的匹配结果对回本地文件：优先用回显的指纹，其次文件名。</summary>
-    private static ModFileItem? FindItem(
-        System.Collections.Concurrent.ConcurrentDictionary<uint, ModFileItem> map,
-        CurseForgeFingerprintMatch match)
-    {
-        if (match.Fingerprint != 0 && map.TryGetValue(match.Fingerprint, out var byFingerprint))
-            return byFingerprint;
-
-        return map.Values.FirstOrDefault(item =>
-            item.FileName.Equals(match.FileName, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>CurseForge 文件是否比本地那个新：先比发布时间，同一天再比 ID。</summary>
-    /// <summary>CurseForge 文件是否兼容当前游戏版本与加载器。</summary>
-    private static bool IsCompatible(CurseForgeFile file, string gameVersion, string loader)
-    {
-        var loaders = file.Loaders;
-
-        if (loaders.Count > 0 && !loaders.Contains(LoaderKey(loader), StringComparer.OrdinalIgnoreCase))
-            return false;
-
-        return file.GameVersions.Contains(gameVersion);
-    }
-
-    private static bool IsNewer(CurseForgeFile candidate, CurseForgeFile current)
-        => candidate.FileDate > current.FileDate
-           || (candidate.FileDate == current.FileDate && candidate.Id > current.Id);
-
-    /// <summary>返回的版本必须真的支持当前实例的游戏版本 / 加载器，不然装了也起不来。</summary>
-    private static bool IsCompatible(ModrinthVersion version, string gameVersion, string loader)
-    {
-        if (version.Files.Count == 0) return false;
-
-        if (version.GameVersions.Count > 0
-            && !version.GameVersions.Contains(gameVersion, StringComparer.OrdinalIgnoreCase))
-            return false;
-
-        var key = LoaderKey(loader);
-
-        if (version.Loaders.Count > 0
-            && !version.Loaders.Contains(key, StringComparer.OrdinalIgnoreCase))
-            return false;
-
-        return true;
-    }
-
-    /// <summary>界面上的加载器名（NeoForge / Fabric…）转成接口用的 key（neoforge / fabric…）。</summary>
-    private static string LoaderKey(string loader) => loader.ToLowerInvariant() switch
-    {
-        "neo forge" => "neoforge",
-        _ => loader.ToLowerInvariant(),
-    };
-
-    private static int? LoaderType(string loader) => loader.ToLowerInvariant() switch
-    {
-        "fabric" => 4,
-        "quilt" => 5,
-        "neoforge" => 6,
-        "forge" => 1,
-        _ => null,
-    };
 
     private async void UpdateMod_Click(object sender, RoutedEventArgs e)
     {

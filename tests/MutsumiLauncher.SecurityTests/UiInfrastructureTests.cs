@@ -90,6 +90,17 @@ internal static class UiInfrastructureTests
         });
         check("元数据缺失保留显示名兜底", () =>
             Assert(ModMetadata.DisplayNameFor((ModMetadata.Info?)null, "fixture") == "fixture"));
+        check("只读异步槽替换与释放取消旧任务且拒绝迟到结果", () =>
+        {
+            using var operations = new LatestOperation();
+            var first = operations.Begin();
+            Assert(first.IsCurrent);
+            var second = operations.Begin();
+            Assert(first.Token.IsCancellationRequested && !first.IsCurrent && second.IsCurrent);
+            operations.Cancel();
+            Assert(second.Token.IsCancellationRequested && !second.IsCurrent);
+            operations.Cancel();
+        });
         Sta("关闭后立即打开不执行旧关闭回调", () =>
         {
             var host = new Border { Opacity = 1 };

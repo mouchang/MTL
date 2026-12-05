@@ -10,10 +10,13 @@ public partial class OverviewPage : UserControl, IInstancePage
 {
     private string _version = string.Empty;
     private bool _busy;
+    private readonly Controls.LatestOperation _refresh = new();
 
     public OverviewPage()
     {
         InitializeComponent();
+        Unloaded += (_, _) => _refresh.Cancel();
+        Loaded += (_, _) => { if (!string.IsNullOrWhiteSpace(_version)) _ = RefreshAsync(); };
     }
 
     /// <summary>实例被重命名（参数为新名称）。</summary>
@@ -31,6 +34,8 @@ public partial class OverviewPage : UserControl, IInstancePage
 
     private async Task RefreshAsync()
     {
+        var operation = _refresh.Begin();
+        var version = _version;
         if (string.IsNullOrWhiteSpace(_version))
         {
             NameText.Text = "未选择实例";
@@ -45,12 +50,22 @@ public partial class OverviewPage : UserControl, IInstancePage
         InstanceInfo info;
         try
         {
-            info = await Task.Run(() => InstanceService.GetInfo(_version));
+            // SizeBytes 是延迟扫盘属性，也必须在后台读取，不能 await 后又在 UI 线程递归目录。
+            var result = await Task.Run(() =>
+            {
+                operation.Token.ThrowIfCancellationRequested();
+                var snapshot = InstanceService.GetInfo(version);
+                _ = snapshot.SizeBytes;
+                return snapshot;
+            }, operation.Token);
+            if (!operation.IsCurrent) return;
+            info = result;
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             AppLog.Error(ex, "instance info");
-            CaptionText.Text = "读取失败：" + ex.Message;
+            if (operation.IsCurrent) CaptionText.Text = "读取失败：" + ex.Message;
             return;
         }
 
@@ -61,7 +76,7 @@ public partial class OverviewPage : UserControl, IInstancePage
         SizeText.Text = InstanceService.FormatSize(info.SizeBytes);
         ModText.Text = $"{info.ModCount} 个";
 
-        var settings = InstanceSettings.Load(_version);
+        var settings = InstanceSettings.Load(version);
         JavaText.Text = string.IsNullOrWhiteSpace(settings.JavaPath)
             ? "跟随全局"
             : Path.GetFileName(Path.GetDirectoryName(settings.JavaPath)) ?? settings.JavaPath;
