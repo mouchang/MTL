@@ -37,7 +37,10 @@ internal static class InstallationReliabilityTests
             using var child = Process.Start(info)!;
             await Task.Delay(Timeout.Infinite);
         }
-        File.WriteAllText(path, Environment.ProcessId.ToString());
+        // PID 标记出现即表示可读且已开始写入；不能让父测试读到尚未关闭的文件。
+        File.WriteAllText(path + ".tmp", Environment.ProcessId.ToString());
+        await File.WriteAllTextAsync(path + ".writes", "x");
+        File.Move(path + ".tmp", path);
         while (true) { await File.AppendAllTextAsync(path + ".writes", "x"); await Task.Delay(40); }
     }
 
