@@ -373,8 +373,17 @@ public sealed class GameLauncher
 
     private static string BuildClasspath(VersionDetail detail, string jarPath, string instance,
         out List<string> missing)
+        => BuildClasspathCore(detail, jarPath,
+            path => ExternalSourceService.ResolveLibrary(instance, path)
+                    ?? SafePaths.ResolveFile(GamePaths.LibrariesDir, path), File.Exists, out missing);
+
+    internal static string BuildClasspathCore(VersionDetail detail, string jarPath,
+        Func<string, string> resolve, Func<string, bool> exists, out List<string> missing)
     {
         var entries = new List<string> { jarPath };
+        // 同一 jar 可同时以普通 Maven 坐标及 @jar 坐标出现。NeoForge 的引导器
+        // 不接受重复 classpath；按实际 Windows 路径去重，并保留首次出现的顺序。
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFullPath(jarPath) };
         missing = [];
 
         // 只有 natives 的库（jinput-platform 这种）不在 classpath 上：
@@ -390,11 +399,10 @@ public sealed class GameLauncher
 
         foreach (var path in paths)
         {
-            // 引用实例：本地没有就去外部 .minecraft 的 libraries 找
-            var resolved = ExternalSourceService.ResolveLibrary(instance, path!)
-                           ?? SafePaths.ResolveFile(GamePaths.LibrariesDir, path!);
+            var resolved = resolve(path!);
+            if (!seen.Add(Path.GetFullPath(resolved))) continue;
 
-            if (File.Exists(resolved)) entries.Add(resolved);
+            if (exists(resolved)) entries.Add(resolved);
             else missing.Add(path!);
         }
 

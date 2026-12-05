@@ -51,6 +51,45 @@ internal static class BoundaryTests
         }, root, root)));
         check("拒绝 Maven 坐标路径穿越", () => Reject(() => GameLauncher.MavenPathFromName("group:../evil:1")));
         check("合法 Maven 带分类和扩展名", () => Assert(GameLauncher.MavenPathFromName("org.example:thing:1.0:natives-windows@jar") == "org/example/thing/1.0/thing-1.0-natives-windows.jar"));
+        check("NeoForge 普通和 @jar 坐标 classpath 去重且保持顺序", () =>
+        {
+            var jar = Path.Combine(root, "client.jar");
+            var detail = new VersionDetail { Libraries = [
+                new() { Name = "com.google.guava:failureaccess:1.0.1" },
+                new() { Name = "com.google.guava:failureaccess:1.0.1@jar" },
+                new() { Name = "org.example:other:1" }] };
+            var paths = GameLauncher.BuildClasspathCore(detail, jar, p => Path.Combine(root, p), _ => true, out var missing).Split(';');
+            Assert(missing.Count == 0 && paths.Length == 3 && paths[0] == jar);
+            Assert(paths[1].EndsWith("failureaccess-1.0.1.jar") && paths[2].EndsWith("other-1.jar"));
+        });
+        check("classpath 路径别名去重但不丢弃不同版本", () =>
+        {
+            var jar = Path.Combine(root, "client.jar");
+            var detail = new VersionDetail { Libraries = [
+                new() { Name = "org.example:lib:1" }, new() { Name = "org.example:lib:1@jar" },
+                new() { Name = "org.example:lib:2" }] };
+            var calls = 0;
+            var paths = GameLauncher.BuildClasspathCore(detail, jar,
+                p => ++calls == 2 ? Path.Combine(root, "alias", "..", p.ToUpperInvariant()) : Path.Combine(root, p),
+                _ => true, out var missing).Split(';');
+            Assert(missing.Count == 0 && paths.Length == 3 && paths[1].EndsWith("lib-1.jar") && paths[2].EndsWith("lib-2.jar"));
+        });
+        check("重复缺库只报告一次且不加入 classpath", () =>
+        {
+            var jar = Path.Combine(root, "client.jar");
+            var detail = new VersionDetail { Libraries = [
+                new() { Name = "org.example:lib:1" }, new() { Name = "org.example:lib:1@jar" }] };
+            Assert(GameLauncher.BuildClasspathCore(detail, jar, p => Path.Combine(root, p), _ => false, out var missing) == jar);
+            Assert(missing.SequenceEqual(new[] { "org/example/lib/1/lib-1.jar" }));
+        });
+        check("客户端自身和 native-only 库不重复加入 classpath", () =>
+        {
+            var jar = Path.Combine(root, "client.jar");
+            var detail = new VersionDetail { Libraries = [
+                new() { Name = "org.example:client:1" },
+                new() { Name = "org.example:native:1", Downloads = new() { Classifiers = new() { ["natives-windows"] = new() { Path = "native.jar" } } } }] };
+            Assert(GameLauncher.BuildClasspathCore(detail, jar, _ => jar, _ => true, out var missing) == jar && missing.Count == 0);
+        });
         check("显式 null 配置拒绝", () => Reject(() => AppConfig.Validate(JsonSerializer.Deserialize<AppConfig>("{\"Accounts\":null}")!)));
         check("不完整账号配置拒绝", () => Reject(() => AppConfig.Validate(new AppConfig { Accounts = [new() { Type = null! }] })));
         check("配置 Save 失败抛出而不是静默成功", () =>
