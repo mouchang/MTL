@@ -5,10 +5,6 @@
 
     <Border CornerRadius="22,0,0,22" Background="{DynamicResource SurfaceFloat}" BorderBrush="{DynamicResource PanelBorderSoft}"
             BorderThickness="1,0,0,0" Padding="24,22">
-        <Border.Effect>
-            <DropShadowEffect BlurRadius="28" ShadowDepth="0" Direction="180" Opacity="0.18"
-                              Color="{DynamicResource ShadowColorSoft}" />
-        </Border.Effect>
 
         <Grid>
             <Grid.RowDefinitions>

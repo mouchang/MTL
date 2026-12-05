@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using MutsumiLauncher.Services;
 using MutsumiLauncher.ViewModels;
 using MutsumiLauncher.Views;
@@ -321,20 +320,7 @@ public partial class CommunitySearchView : UserControl
             PrefetchNextPage(page);
 
             // 翻页动画：淡入 + 轻微上浮，让「换了一页」这件事看得见
-            var slide = new TranslateTransform(0, 10);
-            ResultsList.RenderTransform = slide;
-
-            ResultsList.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(0.2, 1, TimeSpan.FromMilliseconds(200))
-                {
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                });
-
-            slide.BeginAnimation(TranslateTransform.YProperty,
-                new DoubleAnimation(10, 0, TimeSpan.FromMilliseconds(240))
-                {
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                });
+            Controls.UiMotion.Enter(ResultsList);
 
             // 不再显示“找到 N 个结果”：CurseForge 的 totalCount 封顶 10000，
             // 聚合又是两边相加，数字既不准也没意义，只在没结果时给个提示
@@ -620,30 +606,13 @@ public partial class CommunitySearchView : UserControl
         e.Handled = true;
     }
 
-    /// <summary>标签选中时的弹性反馈：模板里的 Transform 会被冻结，这里现造一个可变实例。</summary>
+    /// <summary>来源选择沿用统一短淡入，不再弹跳放大。</summary>
     private static void Pop(FrameworkElement? chip)
     {
         if (chip is null) return;
 
-        var scale = new ScaleTransform(1, 1);
-        chip.RenderTransformOrigin = new Point(0.5, 0.5);
-        chip.RenderTransform = scale;
-
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty,
-            new DoubleAnimation(1, 1.16, TimeSpan.FromMilliseconds(90))
-            {
-                AutoReverse = true,
-                EasingFunction = ease,
-            });
-
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty,
-            new DoubleAnimation(1, 1.16, TimeSpan.FromMilliseconds(90))
-            {
-                AutoReverse = true,
-                EasingFunction = ease,
-            });
+        Controls.UiMotion.Fade(chip, .65, animate: false);
+        Controls.UiMotion.Fade(chip, 1, milliseconds: Controls.UiMotion.SelectionMilliseconds);
     }
 
     private ResourceSort SortOption() =>

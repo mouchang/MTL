@@ -2,7 +2,7 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
+using System.Runtime.CompilerServices;
 
 namespace MutsumiLauncher.Controls;
 
@@ -14,10 +14,14 @@ namespace MutsumiLauncher.Controls;
 /// </summary>
 public static class SlidingHighlight
 {
+    private sealed class Request { public long Version; }
+    private static readonly ConditionalWeakTable<Border, Request> Requests = new();
     /// <summary>把高亮块移到目标控件的位置，并让它和目标同高同宽。</summary>
     public static void Move(Border indicator, FrameworkElement target, FrameworkElement container,
         bool animate, double heightInset = 0, bool allowRetry = true)
     {
+        var request = Requests.GetOrCreateValue(indicator);
+        var version = ++request.Version;
         if (!target.IsArrangeValid || target.ActualWidth <= 0)
         {
             // 布局还没完成：等一轮再放（只重试一次，避免无效目标导致死循环）
@@ -25,7 +29,7 @@ public static class SlidingHighlight
 
             container.Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (target.ActualWidth > 0)
+                if (request.Version == version && target.ActualWidth > 0)
                     Move(indicator, target, container, false, heightInset, allowRetry: false);
             }), System.Windows.Threading.DispatcherPriority.Loaded);
 
@@ -47,24 +51,23 @@ public static class SlidingHighlight
 
         var width = target.ActualWidth;
         var height = Math.Max(8, target.ActualHeight - heightInset);
-        var duration = animate ? TimeSpan.FromMilliseconds(230) : TimeSpan.Zero;
-
-        var ease = new SineEase { EasingMode = EasingMode.EaseInOut };
-
-        indicator.BeginAnimation(FrameworkElement.WidthProperty, Animate(width, duration, ease));
-        indicator.BeginAnimation(FrameworkElement.HeightProperty, Animate(height, duration, ease));
+        // 尺寸只在切换时布局一次；逐帧只改变 RenderTransform，避免整个页面反复 Measure。
+        indicator.BeginAnimation(FrameworkElement.WidthProperty, null);
+        indicator.BeginAnimation(FrameworkElement.HeightProperty, null);
+        indicator.Width = width;
+        indicator.Height = height;
 
         var translate = indicator.RenderTransform as TranslateTransform;
 
-        if (translate is null)
+        if (translate is null || translate.IsFrozen)
         {
-            translate = new TranslateTransform();
+            translate = translate?.Clone() ?? new TranslateTransform();
             indicator.RenderTransform = translate;
         }
 
-        translate.BeginAnimation(TranslateTransform.XProperty, Animate(x, duration, ease));
-        translate.BeginAnimation(TranslateTransform.YProperty,
-            Animate(y + heightInset / 2, duration, ease));
+        var transition = animate && indicator.Opacity > .01;
+        UiMotion.To(translate, TranslateTransform.XProperty, x, transition);
+        UiMotion.To(translate, TranslateTransform.YProperty, y + heightInset / 2, transition);
 
         if (indicator.Opacity < 0.99) indicator.Opacity = 1;
 
@@ -73,12 +76,10 @@ public static class SlidingHighlight
         {
             container.Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (target.ActualWidth > 0)
+                if (request.Version == version && target.ActualWidth > 0)
                     Move(indicator, target, container, false, heightInset, allowRetry: false);
             }), System.Windows.Threading.DispatcherPriority.Loaded);
         }
     }
 
-    private static DoubleAnimation Animate(double to, TimeSpan duration, IEasingFunction ease)
-        => new(to, duration) { EasingFunction = ease, FillBehavior = FillBehavior.HoldEnd };
 }

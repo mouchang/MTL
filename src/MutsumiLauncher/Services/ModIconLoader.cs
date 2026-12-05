@@ -136,28 +136,27 @@ public static class ModIconLoader
 
         // 1. 算指纹（读整个文件，限并发）
         var fingerprints = new Dictionary<uint, string>();
-        using var gate = new SemaphoreSlim(4);
-
-        var tasks = pending.Select(async item =>
+        await Parallel.ForEachAsync(pending, new ParallelOptions
         {
-            await gate.WaitAsync(cancellationToken);
-
+            MaxDegreeOfParallelism = 4,
+            CancellationToken = cancellationToken,
+        }, async (item, token) =>
+        {
             try
             {
                 var fingerprint = await Task.Run(() => CurseForgeFingerprint.OfFile(item.JarPath),
-                    cancellationToken);
+                    token);
 
                 if (fingerprint == 0) return;
 
                 lock (fingerprints) fingerprints[fingerprint] = item.Key;
             }
-            finally
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (IOException ex)
             {
-                gate.Release();
+                AppLog.Error(ex, "fingerprint mod icon");
             }
         });
-
-        await Task.WhenAll(tasks);
 
         if (fingerprints.Count == 0) return result;
 

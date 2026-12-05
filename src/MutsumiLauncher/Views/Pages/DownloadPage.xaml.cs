@@ -3,7 +3,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using MutsumiLauncher.Services;
 using MutsumiLauncher.ViewModels;
 
@@ -142,8 +141,7 @@ public partial class DownloadPage : UserControl
 
         if (target is null || SourceIndicator is null || SourcePanel is null) return;
 
-        var inset = Math.Abs(target.ActualHeight - 52) < 0.5 ? 0 : 0;
-        Controls.SlidingHighlight.Move(SourceIndicator, target, SourcePanel, animate: true, inset);
+        Controls.SlidingHighlight.Move(SourceIndicator, target, SourcePanel, animate: true);
     }
 
     private void Source_Checked(object sender, RoutedEventArgs e)
@@ -200,12 +198,7 @@ public partial class DownloadPage : UserControl
         DetailHost.Content = view;
         DetailHost.Visibility = Visibility.Visible;
 
-        var slide = new DoubleAnimation(90, 0, TimeSpan.FromMilliseconds(280))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        DetailSlide.BeginAnimation(TranslateTransform.XProperty, slide);
-        DetailHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)));
+        Controls.UiMotion.Show(DetailHost, DetailSlide);
     }
 
     private void CloseDetail(bool animated = true)
@@ -214,27 +207,21 @@ public partial class DownloadPage : UserControl
 
         if (!animated)
         {
-            DetailSlide.BeginAnimation(TranslateTransform.XProperty, null);
-            DetailHost.BeginAnimation(OpacityProperty, null);
-            DetailHost.Visibility = Visibility.Collapsed;
-            DetailHost.Content = null;
-            RestorePanels();
+            Controls.UiMotion.Hide(DetailHost, DetailSlide, () =>
+            {
+                DetailHost.Visibility = Visibility.Collapsed;
+                DetailHost.Content = null;
+                RestorePanels();
+            }, animate: false);
             return;
         }
 
-        var slide = new DoubleAnimation(0, 90, TimeSpan.FromMilliseconds(200))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
-        };
-        slide.Completed += (_, _) =>
+        Controls.UiMotion.Hide(DetailHost, DetailSlide, () =>
         {
             DetailHost.Visibility = Visibility.Collapsed;
             DetailHost.Content = null;
             RestorePanels();
-        };
-
-        DetailSlide.BeginAnimation(TranslateTransform.XProperty, slide);
-        DetailHost.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(180)));
+        });
     }
 
     private void RestorePanels()

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:services="clr-namespace:MutsumiLauncher.Services">
+                    xmlns:services="clr-namespace:MutsumiLauncher.Services"
+                    xmlns:controls="clr-namespace:MutsumiLauncher.Controls">
 
     <!-- 图标按显示尺寸解码，避免把 512×512 原图整张解进内存 -->
     <services:IconSourceConverter x:Key="IconSource" />
@@ -38,6 +39,7 @@
 
     <!-- ============ 标题栏按钮 ============ -->
     <Style x:Key="IconButton" TargetType="Button">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Width" Value="40" />
         <Setter Property="Height" Value="40" />
@@ -87,6 +89,7 @@
     </Style>
 
     <Style x:Key="LinkIconButton" TargetType="Button">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Width" Value="24" />
         <Setter Property="Height" Value="24" />
@@ -113,6 +116,7 @@
 
     <!-- ============ 顶部导航 ============ -->
     <Style x:Key="NavTab" TargetType="RadioButton">
+        <Setter Property="controls:PrimaryNavigationMotion.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Foreground" Value="{DynamicResource Ink}" />
         <Setter Property="FontSize" Value="16" />
@@ -122,12 +126,25 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd" Background="Transparent" CornerRadius="12" Padding="18,0">
-                        <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
-                    </Border>
+                    <Grid Background="Transparent">
+                        <Border x:Name="SelectionSurface" Background="{DynamicResource AccentWash}"
+                                CornerRadius="12" Opacity="0" IsHitTestVisible="False" />
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="12" Padding="18,0">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
+                        </Border>
+                        <Border x:Name="SelectionLine" Height="2" Width="22" CornerRadius="1"
+                                Background="{DynamicResource AccentDeep}" VerticalAlignment="Bottom" Margin="0,0,0,3"
+                                RenderTransformOrigin="0.5,0.5" Opacity="0">
+                            <Border.RenderTransform><ScaleTransform ScaleX="0.35" /></Border.RenderTransform>
+                        </Border>
+                    </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="#0D000000" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter Property="Foreground" Value="{DynamicResource InkStrong}" />
+                            <Setter TargetName="SelectionLine" Property="Opacity" Value="1" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -137,6 +154,7 @@
 
     <!-- ============ 侧栏 ============ -->
     <Style x:Key="SidebarItem" TargetType="RadioButton">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Foreground" Value="{DynamicResource Ink}" />
         <Setter Property="FontSize" Value="16" />
@@ -165,6 +183,7 @@
 
     <!-- 带滑动高亮的侧栏项：自身不画选中底色，选中块由外层指示器负责 -->
     <Style x:Key="SidebarItemOverlay" TargetType="RadioButton">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Foreground" Value="{DynamicResource Ink}" />
         <Setter Property="FontSize" Value="16" />
@@ -191,6 +210,7 @@
 
     <!-- 下载页的子项：选中底色同样交给外层高亮块 -->
     <Style x:Key="SidebarSubItemOverlay" TargetType="RadioButton">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Foreground" Value="{DynamicResource InkSoft}" />
         <Setter Property="FontSize" Value="14" />
@@ -214,6 +234,7 @@
     </Style>
 
     <Style x:Key="SidebarSubItem" TargetType="RadioButton">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Foreground" Value="{DynamicResource InkSoft}" />
         <Setter Property="FontSize" Value="14" />
@@ -242,6 +263,7 @@
 
     <!-- 侧栏分组标题（可折叠） -->
     <Style x:Key="SectionToggle" TargetType="ToggleButton">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Foreground" Value="{DynamicResource Ink}" />
         <Setter Property="FontSize" Value="16" />
@@ -336,6 +358,7 @@
 
     <!-- ============ 主按钮 ============ -->
     <Style x:Key="LaunchButton" TargetType="Button">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Width" Value="238" />
         <Setter Property="Height" Value="58" />
@@ -372,6 +395,7 @@
 
     <!-- ============ 菜单项 ============ -->
     <Style x:Key="MenuItemButton" TargetType="Button">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Height" Value="40" />
         <Setter Property="Foreground" Value="{DynamicResource Ink}" />
@@ -396,6 +420,7 @@
     <!-- ============ 表单控件 ============ -->
     <!-- 无边框按钮：用于胶囊内文字、弹层列表项 -->
     <Style x:Key="GhostButton" TargetType="Button">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderThickness" Value="0" />
@@ -527,6 +552,7 @@
 
     <!-- 行内操作按钮：浅色胶囊，和背景拉开层次 -->
     <Style x:Key="RowActionButton" TargetType="Button">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="Height" Value="32" />
         <Setter Property="MinWidth" Value="56" />
         <Setter Property="Padding" Value="14,0" />
@@ -652,6 +678,7 @@
     </Style>
 
     <Style x:Key="MtlCheckBox" TargetType="CheckBox">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Foreground" Value="{DynamicResource Ink}" />
         <Setter Property="FontSize" Value="14" />
@@ -685,6 +712,7 @@
     </Style>
 
     <Style x:Key="MtlRadio" TargetType="RadioButton">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Foreground" Value="{DynamicResource Ink}" />
         <Setter Property="FontSize" Value="14" />
@@ -712,6 +740,7 @@
     </Style>
 
     <Style x:Key="SecondaryButton" TargetType="Button">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Height" Value="38" />
         <Setter Property="Padding" Value="18,0" />
@@ -739,6 +768,7 @@
     </Style>
 
     <Style x:Key="PrimaryButton" TargetType="Button">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Height" Value="40" />
         <Setter Property="Padding" Value="22,0" />
@@ -767,6 +797,7 @@
 
     <!-- 分段控件：选中底色交给外层高亮块 -->
     <Style x:Key="SegmentItemOverlay" TargetType="RadioButton">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Height" Value="32" />
         <Setter Property="Padding" Value="14,0" />
@@ -814,6 +845,7 @@
     </Style>
 
     <Style x:Key="SegmentItem" TargetType="RadioButton">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Height" Value="32" />
         <Setter Property="Padding" Value="14,0" />
@@ -852,6 +884,7 @@
     </Style>
     <!-- 前置标签：胶囊底 + 「前置」小徽标 + 名字，比一行纯文字更容易扫到 -->
     <Style x:Key="DependencyChip" TargetType="Button">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Padding" Value="6,3" />
@@ -879,6 +912,7 @@
     </Style>
 
     <Style x:Key="DangerButton" TargetType="Button">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Height" Value="38" />
         <Setter Property="Padding" Value="18,0" />
@@ -903,6 +937,7 @@
     </Style>
 
     <Style x:Key="CircleButton" TargetType="Button">
+        <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Width" Value="44" />
         <Setter Property="Height" Value="44" />
@@ -1000,7 +1035,7 @@
                                 <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" />
                             </Track.DecreaseRepeatButton>
                             <Track.Thumb>
-                                <Thumb x:Name="Thumb" Width="8" HorizontalAlignment="Center">
+                                <Thumb x:Name="Thumb" Width="8" HorizontalAlignment="Center" controls:ThumbInteraction.Enabled="True">
                                     <Thumb.Template>
                                         <ControlTemplate TargetType="Thumb">
                                             <Border x:Name="ThumbBorder" Background="{DynamicResource Accent}"
@@ -1010,60 +1045,6 @@
                                                     <ScaleTransform x:Name="ThumbScale" ScaleX="1" ScaleY="1" />
                                                 </Border.RenderTransform>
                                             </Border>
-                                            <ControlTemplate.Triggers>
-                                                <Trigger Property="IsMouseOver" Value="True">
-                                                    <Trigger.EnterActions>
-                                                        <BeginStoryboard>
-                                                            <Storyboard>
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                 Storyboard.TargetProperty="ScaleX"
-                                                                                 To="1.45" Duration="0:0:0.12" />
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                 Storyboard.TargetProperty="ScaleY"
-                                                                                 To="1.02" Duration="0:0:0.12" />
-                                                            </Storyboard>
-                                                        </BeginStoryboard>
-                                                    </Trigger.EnterActions>
-                                                    <Trigger.ExitActions>
-                                                        <BeginStoryboard>
-                                                            <Storyboard>
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                 Storyboard.TargetProperty="ScaleX"
-                                                                                 To="1" Duration="0:0:0.14" />
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                 Storyboard.TargetProperty="ScaleY"
-                                                                                 To="1" Duration="0:0:0.14" />
-                                                            </Storyboard>
-                                                        </BeginStoryboard>
-                                                    </Trigger.ExitActions>
-                                                </Trigger>
-                                                <Trigger Property="IsDragging" Value="True">
-                                                    <Trigger.EnterActions>
-                                                        <BeginStoryboard>
-                                                            <Storyboard>
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                 Storyboard.TargetProperty="ScaleX"
-                                                                                 To="1.9" Duration="0:0:0.1" />
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                 Storyboard.TargetProperty="ScaleY"
-                                                                                 To="1.05" Duration="0:0:0.1" />
-                                                            </Storyboard>
-                                                        </BeginStoryboard>
-                                                    </Trigger.EnterActions>
-                                                    <Trigger.ExitActions>
-                                                        <BeginStoryboard>
-                                                            <Storyboard>
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                 Storyboard.TargetProperty="ScaleX"
-                                                                                 To="1.45" Duration="0:0:0.14" />
-                                                                <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                 Storyboard.TargetProperty="ScaleY"
-                                                                                 To="1.02" Duration="0:0:0.14" />
-                                                            </Storyboard>
-                                                        </BeginStoryboard>
-                                                    </Trigger.ExitActions>
-                                                </Trigger>
-                                            </ControlTemplate.Triggers>
                                         </ControlTemplate>
                                     </Thumb.Template>
                                 </Thumb>
@@ -1090,7 +1071,8 @@
                                                       Focusable="False" />
                                     </Track.DecreaseRepeatButton>
                                     <Track.Thumb>
-                                        <Thumb x:Name="Thumb" Height="8" VerticalAlignment="Center">
+                                        <Thumb x:Name="Thumb" Height="8" VerticalAlignment="Center"
+                                               controls:ThumbInteraction.Enabled="True" controls:ThumbInteraction.Horizontal="True">
                                             <Thumb.Template>
                                                 <ControlTemplate TargetType="Thumb">
                                                     <Border x:Name="ThumbBorder"
@@ -1102,60 +1084,6 @@
                                                                             ScaleX="1" ScaleY="1" />
                                                         </Border.RenderTransform>
                                                     </Border>
-                                                    <ControlTemplate.Triggers>
-                                                        <Trigger Property="IsMouseOver" Value="True">
-                                                            <Trigger.EnterActions>
-                                                                <BeginStoryboard>
-                                                                    <Storyboard>
-                                                                        <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                         Storyboard.TargetProperty="ScaleY"
-                                                                                         To="1.45" Duration="0:0:0.12" />
-                                                                        <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                         Storyboard.TargetProperty="ScaleX"
-                                                                                         To="1.01" Duration="0:0:0.12" />
-                                                                    </Storyboard>
-                                                                </BeginStoryboard>
-                                                            </Trigger.EnterActions>
-                                                            <Trigger.ExitActions>
-                                                                <BeginStoryboard>
-                                                                    <Storyboard>
-                                                                        <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                         Storyboard.TargetProperty="ScaleY"
-                                                                                         To="1" Duration="0:0:0.14" />
-                                                                        <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                         Storyboard.TargetProperty="ScaleX"
-                                                                                         To="1" Duration="0:0:0.14" />
-                                                                    </Storyboard>
-                                                                </BeginStoryboard>
-                                                            </Trigger.ExitActions>
-                                                        </Trigger>
-                                                        <Trigger Property="IsDragging" Value="True">
-                                                            <Trigger.EnterActions>
-                                                                <BeginStoryboard>
-                                                                    <Storyboard>
-                                                                        <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                         Storyboard.TargetProperty="ScaleY"
-                                                                                         To="1.9" Duration="0:0:0.1" />
-                                                                        <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                         Storyboard.TargetProperty="ScaleX"
-                                                                                         To="1.03" Duration="0:0:0.1" />
-                                                                    </Storyboard>
-                                                                </BeginStoryboard>
-                                                            </Trigger.EnterActions>
-                                                            <Trigger.ExitActions>
-                                                                <BeginStoryboard>
-                                                                    <Storyboard>
-                                                                        <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                         Storyboard.TargetProperty="ScaleY"
-                                                                                         To="1.45" Duration="0:0:0.14" />
-                                                                        <DoubleAnimation Storyboard.TargetName="ThumbScale"
-                                                                                         Storyboard.TargetProperty="ScaleX"
-                                                                                         To="1.01" Duration="0:0:0.14" />
-                                                                    </Storyboard>
-                                                                </BeginStoryboard>
-                                                            </Trigger.ExitActions>
-                                                        </Trigger>
-                                                    </ControlTemplate.Triggers>
                                                 </ControlTemplate>
                                             </Thumb.Template>
                                         </Thumb>

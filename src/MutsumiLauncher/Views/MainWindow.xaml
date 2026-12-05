@@ -1,10 +1,11 @@
 ﻿<Window x:Class="MutsumiLauncher.Views.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="Mutsumi Launcher"
         Icon="/Assets/app.ico"
         Width="1120" Height="820"
-        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        WindowStyle="None" AllowsTransparency="False" Background="{DynamicResource WindowBase}"
         ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
         FontFamily="{StaticResource UiFont}"
         TextOptions.TextFormattingMode="Ideal"
@@ -13,17 +14,17 @@
         SnapsToDevicePixels="True"
         FocusVisualStyle="{x:Null}">
 
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="0" GlassFrameThickness="0"
+                            CornerRadius="26" UseAeroCaptionButtons="False" />
+    </shell:WindowChrome.WindowChrome>
     <Grid>
-        <Border x:Name="Shell" Margin="30" CornerRadius="26" Background="{DynamicResource WindowBase}">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="36" ShadowDepth="8" Direction="270"
-                                  Opacity="0.28" Color="{DynamicResource ShadowColor}" />
-            </Border.Effect>
+        <Border x:Name="Shell" CornerRadius="26" Background="{DynamicResource WindowBase}">
 
             <Grid x:Name="ShellRoot">
                 <!-- 背景 -->
                 <Image x:Name="Backdrop" Source="{DynamicResource BackdropImage}" Stretch="UniformToFill"
-                       Margin="-90" RenderOptions.BitmapScalingMode="HighQuality" />
+                       Margin="-32" RenderOptions.BitmapScalingMode="LowQuality" />
                 <Border Background="{DynamicResource Scrim}" />
 
                 <Grid>
@@ -37,27 +38,20 @@
                           Background="Transparent" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
 
                         <Grid x:Name="NavInner">
-                            <!-- 导航条本体：收起时就是左上按钮的形状，展开时向右生长成整条 -->
-                            <Border x:Name="NavBarSurface" HorizontalAlignment="Left" VerticalAlignment="Center"
-                                    Width="40" Height="40" CornerRadius="16"
+                            <!-- 固定布局的导航条，展开仅缩放与淡入 -->
+                            <Border x:Name="NavBarSurface" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                    Height="68" CornerRadius="16"
                                     Background="{DynamicResource WindowBar}" BorderBrush="{DynamicResource WindowBorder}" BorderThickness="1"
-                                    IsHitTestVisible="False" />
+                                    IsHitTestVisible="False" Opacity="0">
+                                <Border.RenderTransform><ScaleTransform ScaleX="0.96" /></Border.RenderTransform>
+                            </Border>
 
-                            <!-- 页签层：高亮块和页签同层，位移/淡入挂在整层上，位置才和页签一致 -->
+                            <!-- 顶栏页签原地显影，不使用侧栏滑动高亮 -->
                             <Grid x:Name="NavTabLayer" HorizontalAlignment="Center" VerticalAlignment="Center"
                                   Opacity="0" IsHitTestVisible="False">
                                 <Grid.RenderTransform>
                                     <TranslateTransform Y="-6" />
                                 </Grid.RenderTransform>
-
-                                <Border x:Name="NavTabIndicator" Height="44" Width="72"
-                                        HorizontalAlignment="Left" VerticalAlignment="Top"
-                                        CornerRadius="12" Background="{DynamicResource AccentWash}"
-                                        IsHitTestVisible="False" Opacity="0">
-                                    <Border.RenderTransform>
-                                        <TranslateTransform X="0" Y="0" />
-                                    </Border.RenderTransform>
-                                </Border>
 
                             <StackPanel x:Name="NavTabs" Orientation="Horizontal"
                                         HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -122,7 +116,8 @@
                     </Grid>
 
                     <!-- 页面宿主 -->
-                    <ContentControl x:Name="PageHost" Grid.Row="1" />
+                    <ContentControl x:Name="PageHost" Grid.Row="1" HorizontalContentAlignment="Stretch"
+                                    VerticalContentAlignment="Stretch" />
 
                     <!-- 版本设置浮层：从底部滑出，覆盖整个窗口（含标题栏） -->
                     <ContentControl x:Name="SettingsHost" Grid.Row="0" Grid.RowSpan="2" Panel.ZIndex="20"

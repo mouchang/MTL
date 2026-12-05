@@ -1,5 +1,4 @@
 using System.IO;
-using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -26,12 +25,34 @@ public partial class ModManagePage : UserControl, IInstancePage
 
     /// <summary>下次重建列表后回到第 1 行（更新完成时置位）。</summary>
     private bool _scrollTopPending;
+    private CancellationTokenSource? _presentation;
+    private int _checkGeneration;
 
     public ModManagePage()
     {
         InitializeComponent();
 
-        Loaded += (_, _) => PlaceFilterIndicator(animate: false);
+        Loaded += (_, _) =>
+        {
+            PlaceFilterIndicator(animate: false);
+            if (!string.IsNullOrWhiteSpace(_version)) { StartWatching(ModsDir); Refresh(); }
+        };
+        Unloaded += (_, _) =>
+        {
+            _checkGeneration++;
+            _presentation?.Cancel();
+            _presentation?.Dispose();
+            _presentation = null;
+            _modsWatcher?.Dispose();
+            _modsWatcher = null;
+            _refreshDebounce?.Stop();
+            BusyTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+        };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible && CheckingOverlay.Visibility == Visibility.Visible) StartBusy();
+            else BusyTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+        };
     }
 
     public void SetInstance(string version)
@@ -45,7 +66,7 @@ public partial class ModManagePage : UserControl, IInstancePage
         InstallNewModButton.IsEnabled = supported;
         InstallNewModButton.ToolTip = supported ? null : "原版没有加载器，无法安装 Mod";
 
-        StartWatching(ModsDir);
+        if (IsLoaded) StartWatching(ModsDir);
         Refresh();
     }
 
@@ -96,7 +117,7 @@ public partial class ModManagePage : UserControl, IInstancePage
         timer.Tick += (_, _) =>
         {
             timer.Stop();
-            if (!_updating) Refresh();
+            if (IsLoaded && !_updating) Refresh();
         };
 
         return timer;
@@ -106,16 +127,19 @@ public partial class ModManagePage : UserControl, IInstancePage
     {
         if (_updating || _refreshDebounce is null) return;
 
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(new Action(() =>
         {
+            if (!IsLoaded || _updating) return;
             _refreshDebounce.Stop();
             _refreshDebounce.Start();
-        });
+        }));
     }
 
     public void Refresh()
     {
         if (string.IsNullOrWhiteSpace(_version)) return;
+        _checkGeneration++;
+        StopBusy();
 
         var dir = ModsDir;
         Directory.CreateDirectory(dir);
@@ -192,7 +216,6 @@ public partial class ModManagePage : UserControl, IInstancePage
         PlaceFilterIndicator(animate: false);
 
         // 界面已经出来了，大小和元数据在后台补
-        _ = FillSizesAsync(_items);
     }
 
     private async void CheckUpdates_Click(object sender, RoutedEventArgs e) => await CheckUpdatesAsync();
@@ -203,11 +226,16 @@ public partial class ModManagePage : UserControl, IInstancePage
         if (string.IsNullOrWhiteSpace(_version)) return;
 
         AppLog.Info($"mod auto check: version={_version}");
-        _ = CheckUpdatesAsync();
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (IsLoaded) _ = CheckUpdatesAsync();
+        }), System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
     private async Task CheckUpdatesAsync()
     {
+        var generation = ++_checkGeneration;
+        var snapshot = _items;
         var owner = Window.GetWindow(this) as MainWindow;
 
         if (string.IsNullOrWhiteSpace(_version)) return;
@@ -226,12 +254,12 @@ public partial class ModManagePage : UserControl, IInstancePage
         var fingerprintMap = new System.Collections.Concurrent.ConcurrentDictionary<uint, ModFileItem>();
 
         // 哈希是纯本地 CPU 活，串行算几百个 jar 会明显拖慢检查；按 4 路并行
-        await Task.Run(() => Parallel.ForEach(_items,
+        await Task.Run(() => Parallel.ForEach(snapshot,
             new ParallelOptions { MaxDegreeOfParallelism = 4 }, item =>
             {
                 try
                 {
-                    var (sha1, fingerprint) = HashOf(item.FullPath);
+                    var (sha1, fingerprint) = ModFileInspection.HashOf(item.FullPath);
 
                     sha1Map.TryAdd(sha1, item);
                     if (fingerprint != 0) fingerprintMap.TryAdd(fingerprint, item);
@@ -241,6 +269,7 @@ public partial class ModManagePage : UserControl, IInstancePage
                     AppLog.Error(ex, "hash mod " + item.FileName);
                 }
             }));
+        if (generation != _checkGeneration) return;
 
         AppLog.Info($"check updates: hashed={sha1Map.Count} fingerprints={fingerprintMap.Count}");
 
@@ -253,7 +282,8 @@ public partial class ModManagePage : UserControl, IInstancePage
         owner?.ShowToast("正在检查 Mod 更新…");
         StartBusy();
 
-        var queries = BuildModrinthQueries(sha1Map, info);
+        var queries = await Task.Run(() => BuildModrinthQueries(sha1Map, info));
+        if (generation != _checkGeneration) return;
         var modrinth = new ModrinthClient();
         var curseForge = new CurseForgeClient();
 
@@ -268,6 +298,7 @@ public partial class ModManagePage : UserControl, IInstancePage
         try
         {
             await Task.WhenAll(modrinthTask, curseForgeTask);
+            if (generation != _checkGeneration) return;
 
             (found, matchedFiles) = MergeUpdates(sha1Map, modrinthTask.Result,
                 curseForgeTask.Result, info);
@@ -279,8 +310,10 @@ public partial class ModManagePage : UserControl, IInstancePage
         finally
         {
             // 无论成功失败都要收起遮罩，否则界面会一直卡在「检查更新中」
-            StopBusy();
+            if (generation == _checkGeneration) StopBusy();
         }
+
+        if (generation != _checkGeneration) return;
 
         SaveUpdateCache();
 
@@ -369,7 +402,7 @@ public partial class ModManagePage : UserControl, IInstancePage
 
         foreach (var (hash, item) in sha1Map)
         {
-            var loader = ReadModMeta(item.FullPath).Loader;
+            var loader = ModFileInspection.ReadMetadata(item.FullPath).Loader;
 
             IReadOnlyList<string> loaders = string.IsNullOrWhiteSpace(loader)
                 ? [LoaderKey(info.Loader)]
@@ -822,12 +855,6 @@ public partial class ModManagePage : UserControl, IInstancePage
         }
     }
 
-    private static string Sha1Of(string path)
-    {
-        using var stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA1.HashData(stream)).ToLowerInvariant();
-    }
-
     /// <summary>把上次检查更新的结果套回列表，刷新/重开实例后徽标不会消失。</summary>
     private void ApplyCachedUpdates()
     {
@@ -1077,8 +1104,10 @@ public partial class ModManagePage : UserControl, IInstancePage
         AppLog.Info($"mod filter: {_filter} 总={_items.Count} 可更新={_items.Count(item => item.Update is not null)} 显示={list.Count}");
 
         ModList.ItemsSource = list;
-        _ = LoadMetadataAsync(list);
-        _ = LoadIconsAsync(list);
+        _presentation?.Cancel();
+        _presentation?.Dispose();
+        _presentation = new CancellationTokenSource();
+        if (IsLoaded) _ = ModPresentationLoader.LoadAsync(list, Dispatcher, _presentation.Token);
 
         // 更新完成后回到第 1 行：在这里做，列表数据是刚换上的，一定滚得动
         if (_scrollTopPending)
@@ -1104,11 +1133,8 @@ public partial class ModManagePage : UserControl, IInstancePage
         CheckingOverlay.Visibility = Visibility.Visible;
 
         // 遮罩淡入，别一下子糊上来
-        CheckingOverlay.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            });
+        Controls.UiMotion.Fade(CheckingOverlay, 1);
+        if (!IsVisible || !Controls.UiMotion.Enabled) return;
 
         var animation = new DoubleAnimation(-64, 220, TimeSpan.FromSeconds(1.1))
         {
@@ -1123,13 +1149,7 @@ public partial class ModManagePage : UserControl, IInstancePage
     {
         BusyTranslate.BeginAnimation(TranslateTransform.XProperty, null);
 
-        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(140))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-
-        fade.Completed += (_, _) => CheckingOverlay.Visibility = Visibility.Collapsed;
-        CheckingOverlay.BeginAnimation(OpacityProperty, fade);
+        Controls.UiMotion.Fade(CheckingOverlay, 0, completed: () => CheckingOverlay.Visibility = Visibility.Collapsed);
     }
 
     private void Filter_Checked(object sender, RoutedEventArgs e)
@@ -1200,261 +1220,6 @@ public partial class ModManagePage : UserControl, IInstancePage
         };
 
         (Window.GetWindow(this) as MainWindow)?.OpenCommunityMod(_version, gameVersion, loader);
-    }
-
-    /// <summary>后台给列表补图标：先读 jar 里的，再按 SHA-1 查 Modrinth（走内置代理）。</summary>
-    /// <summary>
-    /// 后台读 jar 元数据，把显示名从文件名换成真正的 Mod 名（有 MC百科中文名就用中文）。
-    /// 并发 4，别一口气开几百个 zip。
-    /// </summary>
-    /// <summary>jar 元数据缓存：按「路径 + 大小 + 修改时间」记，刷新列表不用重读。</summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Version,
-        string Loader)> MetaCache = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// 后台补文件大小。列表先渲染、再填这一行，
-    /// 这样几百个 Mod 的目录也不会在打开瞬间卡住。
-    /// </summary>
-    private static async Task FillSizesAsync(IReadOnlyList<ModFileItem> items)
-    {
-        using var semaphore = new SemaphoreSlim(8);
-
-        var tasks = items.Select(async item =>
-        {
-            await semaphore.WaitAsync();
-
-            try
-            {
-                var size = await Task.Run(() =>
-                {
-                    try
-                    {
-                        return new FileInfo(item.FullPath).Length;
-                    }
-                    catch
-                    {
-                        return 0L;
-                    }
-                });
-
-                if (size <= 0) return;
-
-                var text = InstanceService.FormatSize(size);
-                Application.Current?.Dispatcher.Invoke(() => item.SizeText = text);
-            }
-            finally
-            {
-                semaphore.Release();
-            }
-        });
-
-        await Task.WhenAll(tasks);
-    }
-
-    /// <summary>
-    /// 本地哈希缓存（SHA-1 + Murmur2）。参考 PCL-CE：它把 Murmur 结果写进 INI，
-    /// 文件没变就不重复算——54 个 Mod 第一次约 0.3s，之后基本瞬时。
-    /// </summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Sha1, uint
-        Fingerprint)> HashCache = new(StringComparer.OrdinalIgnoreCase);
-
-    private static (string Sha1, uint Fingerprint) HashOf(string path)
-    {
-        string key;
-
-        try
-        {
-            var info = new FileInfo(path);
-            key = $"{path}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
-        }
-        catch
-        {
-            return (Sha1Of(path), CurseForgeClient.ComputeFingerprint(path));
-        }
-
-        if (HashCache.TryGetValue(key, out var cached)) return cached;
-
-        var sha1 = Sha1Of(path);
-        var fingerprint = CurseForgeClient.ComputeFingerprint(path);
-
-        HashCache[key] = (sha1, fingerprint);
-        return (sha1, fingerprint);
-    }
-
-    /// <summary>读版本号与加载器（带缓存）。</summary>
-    private static (string Version, string Loader) ReadModMeta(string path)
-    {
-        string key;
-
-        try
-        {
-            var info = new FileInfo(path);
-            key = $"{path}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
-        }
-        catch
-        {
-            return (string.Empty, string.Empty);
-        }
-
-        if (MetaCache.TryGetValue(key, out var cached)) return (cached.Version, cached.Loader);
-
-        var version = string.Empty;
-        var loader = string.Empty;
-
-        try
-        {
-            version = ModMetadata.Read(path)?.Version ?? string.Empty;
-
-            var loaders = ModMetadata.LoadersOf(path);
-
-            loader = loaders.Count == 0 ? string.Empty : loaders[0] switch
-            {
-                "fabric" => "Fabric",
-                "forge" => "Forge",
-                "neoforge" => "NeoForge",
-                "quilt" => "Quilt",
-                var other => other,
-            };
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "read mod meta " + path);
-        }
-
-        MetaCache[key] = (version, loader);
-        return (version, loader);
-    }
-
-    private static async Task LoadMetadataAsync(IReadOnlyList<ModFileItem> items)
-    {
-        using var semaphore = new SemaphoreSlim(4);
-
-        var tasks = items.Select(async item =>
-        {
-            await semaphore.WaitAsync();
-
-            try
-            {
-                var (display, version, loader) = await Task.Run(() =>
-                {
-                    var name = ModMetadata.DisplayNameFor(item.FullPath, item.DisplayName);
-                    var (metaVersion, metaLoader) = ReadModMeta(item.FullPath);
-
-                    return (name, metaVersion, metaLoader);
-                });
-
-                Application.Current?.Dispatcher.Invoke(() =>
-                {
-                    if (!string.IsNullOrWhiteSpace(display)) item.DisplayName = display;
-                    if (!string.IsNullOrWhiteSpace(loader)) item.LoaderText = loader;
-                    if (!string.IsNullOrWhiteSpace(version)) item.VersionText = version;
-                });
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error(ex, "load mod metadata");
-            }
-            finally
-            {
-                semaphore.Release();
-            }
-        });
-
-        await Task.WhenAll(tasks);
-    }
-
-    /// <summary>
-    /// 图标分两步：先读 jar 自带的（本地、秒出），剩下的再走网络兜底
-    /// （CurseForge 指纹 → Modrinth SHA-1）。网络那步不阻塞列表显示。
-    /// </summary>
-    private static async Task LoadIconsAsync(IReadOnlyList<ModFileItem> items)
-    {
-        // 1. 本地：jar 里的 logoFile / assets/*/icon.png / logo.png
-        await Task.Run(() =>
-        {
-            foreach (var item in items)
-            {
-                if (item.IconPath is not null) continue;
-
-                var size = TrySize(item.FullPath);
-                var icon = ModIconLoader.TryIconFromJar(item.FullPath, size);
-                if (icon is null) continue;
-
-                var path = icon;
-                Application.Current?.Dispatcher.Invoke(() =>
-                {
-                    item.IconPath = path;
-
-                    // 透明 PNG 不该透出随机色块；底色透明后自然显示界面背景
-                    item.IconBrush = System.Windows.Media.Brushes.Transparent;
-                });
-            }
-        });
-
-        var missing = items.Where(item => item.IconPath is null).ToList();
-        if (missing.Count == 0) return;
-
-        // 2. CurseForge 批量反查（一次请求最多 1000 个指纹）
-        try
-        {
-            var query = missing
-                .Select(item => (ModIconLoader.CacheKeyFor(item.FullPath, TrySize(item.FullPath)),
-                    item.FullPath, TrySize(item.FullPath)))
-                .ToList();
-
-            var curseForge = await ModIconLoader.LoadCurseForgeIconsAsync(query);
-
-            foreach (var item in missing)
-            {
-                var key = ModIconLoader.CacheKeyFor(item.FullPath, TrySize(item.FullPath));
-
-                if (!curseForge.TryGetValue(key, out var icon)) continue;
-
-                await Application.Current.Dispatcher.InvokeAsync(() => item.IconPath = icon);
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "curseforge icon batch");
-        }
-
-        // 3. 还没图标的按 SHA-1 去 Modrinth 查
-        using var gate = new SemaphoreSlim(4);
-
-        var tasks = items.Where(item => item.IconPath is null).Select(async item =>
-        {
-            await gate.WaitAsync();
-
-            try
-            {
-                var icon = await ModIconLoader.TryModrinthAsync(item.FullPath, TrySize(item.FullPath));
-
-                if (icon is not null)
-                    await Application.Current.Dispatcher.InvokeAsync(() => item.IconPath = icon);
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error(ex, "modrinth icon");
-            }
-            finally
-            {
-                gate.Release();
-            }
-        });
-
-        await Task.WhenAll(tasks);
-    }
-
-    private static long TrySize(string path)
-    {
-        try
-        {
-            return new FileInfo(path).Length;
-        }
-        catch
-        {
-            return 0;
-        }
     }
 
     private void OpenFolder_Click(object sender, RoutedEventArgs e)

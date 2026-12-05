@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using MutsumiLauncher.Services;
 
 namespace MutsumiLauncher.Views.Pages;
@@ -110,7 +109,7 @@ public partial class SettingsPage : UserControl
             LoadIsolation();
             LoadSourceInfo();
             LoadMemoryInfo();
-            LoadCacheInfo();
+            await LoadCacheInfoAsync();
             await LoadJavaAsync();
         };
     }
@@ -505,41 +504,29 @@ public partial class SettingsPage : UserControl
         SourceHost.Content = view;
         SourceHost.Visibility = Visibility.Visible;
 
-        var slide = new DoubleAnimation(90, 0, TimeSpan.FromMilliseconds(280))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        SourceSlide.BeginAnimation(TranslateTransform.XProperty, slide);
-        SourceHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)));
+        Controls.UiMotion.Show(SourceHost, SourceSlide);
     }
 
     private void CloseSource()
     {
-        var slide = new DoubleAnimation(0, 90, TimeSpan.FromMilliseconds(200))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
-        };
-        slide.Completed += (_, _) =>
+        Controls.UiMotion.Hide(SourceHost, SourceSlide, () =>
         {
             HideSourceImmediately();
             DownloadScroll.Visibility = Visibility.Visible;
-        };
-
-        SourceSlide.BeginAnimation(TranslateTransform.XProperty, slide);
-        SourceHost.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(180)));
+        });
     }
 
     private void HideSourceImmediately()
     {
         SourceHost.Visibility = Visibility.Collapsed;
         SourceHost.Content = null;
-        SourceHost.BeginAnimation(OpacityProperty, null);
-        SourceSlide.BeginAnimation(TranslateTransform.XProperty, null);
+        Controls.UiMotion.Fade(SourceHost, 0, animate: false);
+        Controls.UiMotion.To(SourceSlide, TranslateTransform.XProperty, 0, animate: false);
     }
 
-    private void LoadCacheInfo()
+    private async Task LoadCacheInfoAsync()
     {
-        var size = CacheService.GetSize();
+        var size = await Task.Run(CacheService.GetSize);
         CacheSizeText.Text = $"当前缓存 {CacheService.FormatSize(size)}（版本清单 + 项目图标）";
         CachePathText.Text = string.Join("  ·  ", CacheService.Roots);
     }
@@ -840,13 +827,20 @@ public partial class SettingsPage : UserControl
         }
     }
 
-    private void ClearCache_Click(object sender, RoutedEventArgs e)
+    private async void ClearCache_Click(object sender, RoutedEventArgs e)
     {
-        var (files, freed) = CacheService.Clear();
-        LoadCacheInfo();
-        CacheSizeText.Text = files == 0
-            ? "缓存已经是空的。"
-            : $"已清理 {files} 个文件，释放 {CacheService.FormatSize(freed)}。";
+        if (sender is not Button button || !button.IsEnabled) return;
+        button.IsEnabled = false;
+        try
+        {
+            var (files, freed) = await Task.Run(CacheService.Clear);
+            await LoadCacheInfoAsync();
+            CacheSizeText.Text = files == 0
+                ? "缓存已经是空的。"
+                : $"已清理 {files} 个文件，释放 {CacheService.FormatSize(freed)}。";
+        }
+        catch (Exception ex) { AppLog.Error(ex, "clear cache"); Notify("清理缓存失败：" + ex.Message); }
+        finally { button.IsEnabled = true; }
     }
 
     private async Task LoadJavaAsync()

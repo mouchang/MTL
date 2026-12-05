@@ -3,8 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using MutsumiLauncher.Services;
 using MutsumiLauncher.Views.Pages;
@@ -13,8 +11,9 @@ namespace MutsumiLauncher.Views;
 
 public partial class MainWindow : Window
 {
-    private readonly Dictionary<string, UserControl> _pages = new(StringComparer.Ordinal);
+    private readonly Controls.PageRegistry _pages = new();
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(2.4) };
+    private readonly Controls.UiRefreshQueue _downloadRefresh;
     private bool _suppressNav;
     private bool _navExpanded;
     private bool _settingsOpen;
@@ -25,22 +24,28 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
-        DownloadCenter.Changed += () => Dispatcher.Invoke(UpdateDownloadFloater);
+        _downloadRefresh = new Controls.UiRefreshQueue(Dispatcher, UpdateDownloadFloater);
+        DownloadCenter.Changed += _downloadRefresh.Request;
+        Closed += (_, _) =>
+        {
+            DownloadCenter.Changed -= _downloadRefresh.Request;
+            _downloadRefresh.Dispose();
+            _toastTimer.Stop();
+        };
 
         // 适配小屏 / 高缩放：窗口不超过工作区的 92%
         var work = SystemParameters.WorkArea;
         Width = Math.Min(1120, work.Width * 0.92);
         Height = Math.Min(820, work.Height * 0.92);
 
-        _pages["launch"] = new LaunchPage();
-        _pages["download"] = new DownloadPage();
-        _pages["settings"] = new SettingsPage();
+        _pages.Register("launch", () => new LaunchPage());
+        _pages.Register("download", () => new DownloadPage());
+        _pages.Register("settings", () => new SettingsPage());
 
         _toastTimer.Tick += (_, _) =>
         {
             _toastTimer.Stop();
-            Toast.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(240)));
+            Controls.UiMotion.Fade(Toast, 0);
         };
 
         Loaded += (_, _) =>
@@ -62,7 +67,7 @@ public partial class MainWindow : Window
 
             // 调试用：MTL_START_PAGE=download 可直接进下载页
             var start = Environment.GetEnvironmentVariable("MTL_START_PAGE");
-            ShowPage(start is not null && _pages.ContainsKey(start) ? start : "launch", animate: false);
+            ShowPage(start is "download" or "settings" ? start : "launch", animate: false);
 
             if (Environment.GetEnvironmentVariable("MTL_OPEN_SETTINGS") == "1")
             {
@@ -91,7 +96,7 @@ public partial class MainWindow : Window
 
     private void ShowPage(string key, bool animate = true)
     {
-        if (!_pages.TryGetValue(key, out var page)) return;
+        if (!_pages.TryCreate(key, out var page) || page is null) return;
 
         _currentPage = key;
 
@@ -101,14 +106,11 @@ public partial class MainWindow : Window
         NavSettings.IsChecked = key == "settings";
         _suppressNav = false;
 
-        MoveNavIndicator(key);
-
         // 进子页时导航层自动展开，回启动页时收起
         SetNavExpanded(key != "launch", animate);
 
-        Backdrop.Effect = key == "launch"
-            ? null
-            : new BlurEffect { Radius = 36, KernelType = KernelType.Gaussian };
+        Backdrop.SetResourceReference(System.Windows.Controls.Image.SourceProperty,
+            key == "launch" ? "BackdropImage" : "BlurredBackdropImage");
 
         PageHost.Content = page;
 
@@ -121,19 +123,7 @@ public partial class MainWindow : Window
             community.ClearJumpTarget();
         }
 
-        if (animate)
-        {
-            page.Opacity = 0;
-            page.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(190))
-                {
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-                });
-        }
-        else
-        {
-            page.Opacity = 1;
-        }
+        Controls.UiMotion.Enter(page, animate);
 
         UpdateDownloadFloater();
     }
@@ -174,32 +164,18 @@ public partial class MainWindow : Window
         LaunchPanelHost.Content = panel;
         LaunchPanelHost.Visibility = Visibility.Visible;
 
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        LaunchPanelSlide.BeginAnimation(TranslateTransform.XProperty,
-            new DoubleAnimation(180, 0, TimeSpan.FromMilliseconds(300)) { EasingFunction = ease });
-        LaunchPanelHost.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)));
+        Controls.UiMotion.Show(LaunchPanelHost, LaunchPanelSlide);
     }
 
     private void HideLaunchPanel()
     {
         if (LaunchPanelHost.Content is null) return;
 
-        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
-        var slide = new DoubleAnimation(0, 180, TimeSpan.FromMilliseconds(220))
-        {
-            EasingFunction = ease,
-        };
-
-        slide.Completed += (_, _) =>
+        Controls.UiMotion.Hide(LaunchPanelHost, LaunchPanelSlide, () =>
         {
             LaunchPanelHost.Visibility = Visibility.Collapsed;
             LaunchPanelHost.Content = null;
-        };
-
-        LaunchPanelSlide.BeginAnimation(TranslateTransform.XProperty, slide);
-        LaunchPanelHost.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(180)));
+        });
     }
 
     public void OpenLogViewer(string instance)
@@ -231,89 +207,17 @@ public partial class MainWindow : Window
         DownloadPanelHost.Visibility = Visibility.Visible;
     }
 
-    /// <summary>把顶栏的选中高亮移到对应页签（按实际宽度，页签宽度不等）。</summary>
-    private void MoveNavIndicator(string key)
-    {
-        if (NavTabIndicator is null) return;
-
-        var target = key switch
-        {
-            "launch" => NavLaunch,
-            "download" => NavDownload,
-            "settings" => NavSettings,
-            _ => null,
-        };
-
-        if (target is null) return;
-
-        Controls.SlidingHighlight.Move(NavTabIndicator, target, NavTabLayer, animate: true);
-        NavTabIndicator.Visibility = Visibility.Visible;
-    }
-
     private void SetNavExpanded(bool expanded, bool animate = true)
     {
         _navExpanded = expanded;
-        AppLog.Info($"nav expanded={expanded} animate={animate}");
-
-        var fullWidth = NavInner.ActualWidth > 0 ? NavInner.ActualWidth : 40;
         var translate = (TranslateTransform)NavTabLayer.RenderTransform;
-
-        if (!animate)
-        {
-            NavBarSurface.Width = expanded ? fullWidth : 40;
-            NavBarSurface.Height = expanded ? 68 : 40;
-            NavTabLayer.Opacity = expanded ? 1 : 0;
-            NavTabLayer.IsHitTestVisible = expanded;
-            NavTabIndicator.Opacity = expanded ? 1 : 0;
-            translate.Y = expanded ? 0 : -6;
-            CloseChrome.Opacity = expanded ? 0 : 1;
-            return;
-        }
-
-        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
-
-        // 导航条从左上按钮的形状长出来：宽高同时过渡
-        NavBarSurface.BeginAnimation(WidthProperty,
-            new DoubleAnimation(expanded ? fullWidth : 40, TimeSpan.FromMilliseconds(380))
-            {
-                EasingFunction = ease,
-            });
-        NavBarSurface.BeginAnimation(HeightProperty,
-            new DoubleAnimation(expanded ? 68 : 40, TimeSpan.FromMilliseconds(320))
-            {
-                EasingFunction = ease,
-            });
-
-        // 页签等导航条铺开后再浮出
-        NavTabLayer.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(expanded ? 1 : 0, TimeSpan.FromMilliseconds(200))
-            {
-                BeginTime = expanded ? TimeSpan.FromMilliseconds(170) : TimeSpan.Zero,
-                EasingFunction = ease,
-            });
+        Controls.UiMotion.Fade(NavBarSurface, expanded ? 1 : 0, animate);
+        Controls.UiMotion.To((ScaleTransform)NavBarSurface.RenderTransform, ScaleTransform.ScaleXProperty,
+            expanded ? 1 : .96, animate);
+        Controls.UiMotion.Fade(NavTabLayer, expanded ? 1 : 0, animate);
+        Controls.UiMotion.To(translate, TranslateTransform.YProperty, expanded ? 0 : -6, animate);
         NavTabLayer.IsHitTestVisible = expanded;
-
-        NavTabIndicator.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(expanded ? 1 : 0, TimeSpan.FromMilliseconds(200))
-            {
-                BeginTime = expanded ? TimeSpan.FromMilliseconds(170) : TimeSpan.Zero,
-                EasingFunction = ease,
-            });
-
-        translate.BeginAnimation(TranslateTransform.YProperty,
-            new DoubleAnimation(expanded ? 0 : -6, TimeSpan.FromMilliseconds(240))
-            {
-                BeginTime = expanded ? TimeSpan.FromMilliseconds(170) : TimeSpan.Zero,
-                EasingFunction = ease,
-            });
-
-        // 右侧按钮底片随导航条到达而溶解 / 随导航条退回而复原
-        CloseChrome.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(expanded ? 0 : 1, TimeSpan.FromMilliseconds(expanded ? 260 : 200))
-            {
-                BeginTime = expanded ? TimeSpan.FromMilliseconds(120) : TimeSpan.FromMilliseconds(240),
-                EasingFunction = ease,
-            });
+        Controls.UiMotion.Fade(CloseChrome, expanded ? 0 : 1, animate);
     }
 
     private void Nav_Checked(object sender, RoutedEventArgs e)
@@ -400,23 +304,12 @@ public partial class MainWindow : Window
         SettingsHost.Visibility = Visibility.Visible;
 
         var translate = (TranslateTransform)SettingsHost.RenderTransform;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-
-        SettingsHost.Opacity = 0;
-        translate.Y = 320;
-        SettingsHost.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
-        translate.BeginAnimation(TranslateTransform.YProperty,
-            new DoubleAnimation(320, 0, TimeSpan.FromMilliseconds(380)) { EasingFunction = ease });
+        Controls.UiMotion.Show(SettingsHost, translate, vertical: true);
 
         // 主界面标题栏按钮随浮层升起溶解
-        var dissolve = new CubicEase { EasingMode = EasingMode.EaseOut };
-        MenuButton.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = dissolve });
-        CloseButton.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = dissolve });
-        NavTabLayer.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(NavTabLayer.Opacity, 0, TimeSpan.FromMilliseconds(160)));
+        Controls.UiMotion.Fade(MenuButton, 0);
+        Controls.UiMotion.Fade(CloseButton, 0);
+        Controls.UiMotion.Fade(NavTabLayer, 0);
     }
 
     private void CloseVersionSettings()
@@ -425,22 +318,14 @@ public partial class MainWindow : Window
         _settingsOpen = false;
 
         var translate = (TranslateTransform)SettingsHost.RenderTransform;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
-
-        SettingsHost.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
-
-        var slide = new DoubleAnimation(0, 320, TimeSpan.FromMilliseconds(320)) { EasingFunction = ease };
-        slide.Completed += (_, _) =>
+        Controls.UiMotion.Hide(SettingsHost, translate, () =>
         {
             SettingsHost.Visibility = Visibility.Collapsed;
+            SettingsHost.Content = null;
 
             // 清掉动画后再复原标题栏与导航层状态
-            MenuButton.BeginAnimation(OpacityProperty, null);
-            CloseButton.BeginAnimation(OpacityProperty, null);
-            NavTabLayer.BeginAnimation(OpacityProperty, null);
-            MenuButton.Opacity = 1;
-            CloseButton.Opacity = 1;
+            Controls.UiMotion.Fade(MenuButton, 1, animate: false);
+            Controls.UiMotion.Fade(CloseButton, 1, animate: false);
 
             _suppressNav = true;
             NavLaunch.IsChecked = _currentPage == "launch";
@@ -449,17 +334,9 @@ public partial class MainWindow : Window
             _suppressNav = false;
 
             SetNavExpanded(_currentPage != "launch", animate: false);
-        };
-        translate.BeginAnimation(TranslateTransform.YProperty, slide);
-
-        // 标题栏按钮随浮层退场而复原
-        var appear = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220))
-        {
-            BeginTime = TimeSpan.FromMilliseconds(120),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        MenuButton.BeginAnimation(OpacityProperty, appear);
-        CloseButton.BeginAnimation(OpacityProperty, appear);
+        }, vertical: true);
+        Controls.UiMotion.Fade(MenuButton, 1);
+        Controls.UiMotion.Fade(CloseButton, 1);
     }
 
     private void MenuButton_Click(object sender, RoutedEventArgs e) => SetNavExpanded(!_navExpanded);
@@ -534,8 +411,7 @@ public partial class MainWindow : Window
     public void ShowToast(string message)
     {
         ToastText.Text = message;
-        Toast.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
+        Controls.UiMotion.Fade(Toast, 1);
         _toastTimer.Stop();
         _toastTimer.Start();
     }

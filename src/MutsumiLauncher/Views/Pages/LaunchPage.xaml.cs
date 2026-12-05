@@ -44,12 +44,15 @@ public partial class LaunchPage : UserControl
         {
             Directory.CreateDirectory(GamePaths.VersionsDir);
 
-            _watcherDebounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
-            _watcherDebounce.Tick += (_, _) =>
+            if (_watcherDebounce is null)
             {
-                _watcherDebounce?.Stop();
-                RefreshVersions();
-            };
+                _watcherDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+                _watcherDebounce.Tick += (_, _) =>
+                {
+                    _watcherDebounce.Stop();
+                    if (IsLoaded) RefreshVersions();
+                };
+            }
 
             _watcher = new FileSystemWatcher(GamePaths.VersionsDir)
             {
@@ -59,12 +62,12 @@ public partial class LaunchPage : UserControl
 
             void Schedule()
             {
-                Dispatcher.Invoke(() =>
+                Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    if (_watcherDebounce is null) return;
+                    if (_watcherDebounce is null || !IsLoaded) return;
                     _watcherDebounce.Stop();
                     _watcherDebounce.Start();
-                });
+                }));
             }
 
             _watcher.Created += (_, _) => Schedule();

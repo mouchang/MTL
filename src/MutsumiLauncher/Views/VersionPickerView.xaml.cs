@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using MutsumiLauncher.Services;
 
 namespace MutsumiLauncher.Views;
@@ -59,31 +58,14 @@ public partial class VersionPickerView : UserControl
     }
 
     private void PlayOpen()
-    {
-        var slide = new DoubleAnimation(420, 0, TimeSpan.FromMilliseconds(320))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        Slide.BeginAnimation(TranslateTransform.YProperty, slide);
-
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200));
-        Root.BeginAnimation(OpacityProperty, fade);
-    }
+        => Controls.UiMotion.Show(Root, Slide, vertical: true);
 
     private void Close()
     {
         if (_closing) return;
         _closing = true;
 
-        var slide = new DoubleAnimation(0, 420, TimeSpan.FromMilliseconds(240))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
-        };
-        slide.Completed += (_, _) => Closed?.Invoke();
-        Slide.BeginAnimation(TranslateTransform.YProperty, slide);
-
-        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(200));
-        Root.BeginAnimation(OpacityProperty, fade);
+        Controls.UiMotion.Hide(Root, Slide, () => Closed?.Invoke(), vertical: true);
     }
 
     private void Version_Click(object sender, RoutedEventArgs e)

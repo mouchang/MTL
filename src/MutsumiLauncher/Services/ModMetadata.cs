@@ -209,8 +209,10 @@ public static class ModMetadata
     }
 
     public static string DisplayNameFor(string jarPath, string fallback)
+        => DisplayNameFor(Read(jarPath), fallback);
+
+    internal static string DisplayNameFor(Info? info, string fallback)
     {
-        var info = Read(jarPath);
         var english = info?.Name;
 
         if (!string.IsNullOrWhiteSpace(english))

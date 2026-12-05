@@ -3,19 +3,17 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using MutsumiLauncher.Services;
 
 namespace MutsumiLauncher.Views;
 
 public partial class DownloadPanelView : UserControl
 {
+    private Controls.UiRefreshQueue? _refresh;
     public DownloadPanelView()
     {
         InitializeComponent();
         TaskList.ItemsSource = DownloadCenter.Tasks;
-        DownloadCenter.Changed += OnChanged;
-        DownloadCenter.Tasks.CollectionChanged += OnCollectionChanged;
         var timer = new System.Windows.Threading.DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(250),
@@ -27,6 +25,9 @@ public partial class DownloadPanelView : UserControl
 
         Loaded += (_, _) =>
         {
+            _refresh = new Controls.UiRefreshQueue(Dispatcher, UpdateSummary);
+            DownloadCenter.Changed += OnChanged;
+            DownloadCenter.Tasks.CollectionChanged += OnCollectionChanged;
             PlayOpen();
             UpdateSummary();
         };
@@ -34,24 +35,17 @@ public partial class DownloadPanelView : UserControl
         {
             DownloadCenter.Changed -= OnChanged;
             DownloadCenter.Tasks.CollectionChanged -= OnCollectionChanged;
+            _refresh?.Dispose();
+            _refresh = null;
         };
     }
 
     public event Action? Closed;
 
     private void PlayOpen()
-    {
-        Card.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
+        => Controls.UiMotion.Show(Card, Slide);
 
-        Slide.BeginAnimation(TranslateTransform.XProperty,
-            new DoubleAnimation(40, 0, TimeSpan.FromMilliseconds(240))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            });
-    }
-
-    private void OnChanged() => Dispatcher.Invoke(UpdateSummary);
+    private void OnChanged() => _refresh?.Request();
 
     /// <summary>没有新事件时也要刷新：速度超过 3 秒没更新就会失效。</summary>
     private void OnTick(object? sender, EventArgs e)
@@ -61,7 +55,7 @@ public partial class DownloadPanelView : UserControl
     }
 
     private void OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
-        => Dispatcher.Invoke(UpdateSummary);
+        => _refresh?.Request();
 
     private void UpdateSummary()
     {

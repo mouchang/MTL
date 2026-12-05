@@ -9,12 +9,8 @@
     <Grid x:Name="Root" Background="{DynamicResource ModalScrim}" Opacity="0" MouseDown="Backdrop_MouseDown">
         <Border x:Name="Card" VerticalAlignment="Bottom" Margin="28,0,28,28" CornerRadius="22"
                 Background="{DynamicResource SurfaceFloat}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" Padding="22,18">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="30" ShadowDepth="6" Direction="270" Opacity="0.22"
-                                  Color="{DynamicResource ShadowColorSoft}" />
-            </Border.Effect>
             <Border.RenderTransform>
-                <TranslateTransform x:Name="Slide" Y="420" />
+                <TranslateTransform x:Name="Slide" Y="0" />
             </Border.RenderTransform>
 
             <StackPanel>

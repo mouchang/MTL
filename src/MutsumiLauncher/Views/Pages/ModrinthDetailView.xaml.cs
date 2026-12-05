@@ -4,7 +4,6 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using MutsumiLauncher.Services;
 using MutsumiLauncher.ViewModels;
@@ -993,19 +992,5 @@ public partial class ModrinthDetailView : UserControl
 
     /// <summary>进入详情页：淡入 + 轻微上浮，翻页/进详情不再是硬切。</summary>
     private void PlayEnterAnimation()
-    {
-        var slide = new TranslateTransform(0, 12);
-        RenderTransform = slide;
-
-        BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        });
-
-        slide.BeginAnimation(TranslateTransform.YProperty,
-            new DoubleAnimation(12, 0, TimeSpan.FromMilliseconds(220))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            });
-    }
+        => Controls.UiMotion.Enter(this);
 }
