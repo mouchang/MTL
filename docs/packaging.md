@@ -10,7 +10,7 @@
 4. 使用 `MTL_UPDATE_SIGNING_KEY` 签名并验证更新清单；
 5. 创建/更新 GitHub Release，上传 `Setup.exe`、`portable.zip`、`update-manifest.json` 和 `update-manifest.sig`。
 
-首次发布前必须配置内置公钥和 Actions Secret，参见 [安全加固与密钥配置](security-hardening.md)。
+首次发布前必须配置内置公钥 `src/MutsumiLauncher/Assets/update-public-key.pem` 和 Actions Secret `MTL_UPDATE_SIGNING_KEY`（PKCS#8 PEM 私钥）。私钥只保存在仓库外，不得提交。
 缺少密钥或签名失败会终止发布；不再提前删除已有 Release。
 
 ```bash
