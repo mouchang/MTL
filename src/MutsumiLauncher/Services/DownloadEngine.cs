@@ -5,6 +5,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Runtime.ExceptionServices;
 
 namespace MutsumiLauncher.Services;
 
@@ -41,7 +42,8 @@ public static class DownloadEngine
     private static void CountBytes(long bytes) => Interlocked.Add(ref _totalReceived, bytes);
 
     private static readonly SemaphoreSlim Slots = new(MaxThreads, MaxThreads);
-    private static readonly HttpClient Http = HttpUtil.Create(TimeSpan.FromMinutes(30));
+    private static readonly HttpClient Http = HttpUtil.Create(TimeSpan.FromMinutes(30), decompress: false);
+    private static readonly ConcurrentDictionary<string, byte> Targets = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>全局限速（所有下载线程共用一份预算）。</summary>
     public static SpeedLimiter Limiter { get; } = new();
@@ -145,22 +147,42 @@ public static class DownloadEngine
     public static async Task<string> DownloadAsync(IReadOnlyList<DownloadEndpoint> endpoints,
         string targetPath, string? sha1 = null, long? expectedSize = null,
         IProgress<DownloadProgress>? progress = null, CancellationToken cancellationToken = default)
+        => await DownloadCoreAsync(endpoints, targetPath, sha1, expectedSize, progress, cancellationToken, Http, true);
+
+    internal static async Task<string> DownloadCoreAsync(IReadOnlyList<DownloadEndpoint> endpoints,
+        string targetPath, string? sha1, long? expectedSize, IProgress<DownloadProgress>? progress,
+        CancellationToken cancellationToken, HttpClient client, bool reuseLocal = false)
+    {
+        targetPath = Path.GetFullPath(targetPath);
+        var key = InstanceOperationGate.CanonicalPath(Path.GetDirectoryName(targetPath)!) + "\\" + Path.GetFileName(targetPath);
+        if (!Targets.TryAdd(key, 0)) throw new IOException("同一目标已有下载任务，请等待完成：" + Path.GetFileName(targetPath));
+        try { return await DownloadLockedAsync(endpoints, targetPath, sha1, expectedSize, progress, cancellationToken, client, reuseLocal); }
+        finally { Targets.TryRemove(key, out _); }
+    }
+
+    private static async Task<string> DownloadLockedAsync(IReadOnlyList<DownloadEndpoint> endpoints,
+        string targetPath, string? sha1, long? expectedSize, IProgress<DownloadProgress>? progress,
+        CancellationToken cancellationToken, HttpClient client, bool reuseLocal)
     {
         using var operation = DataOperationGate.EnterOperation();
         cancellationToken.ThrowIfCancellationRequested();
         if (endpoints.Count == 0)
             throw new InvalidOperationException("没有可用的下载地址。");
+        if (expectedSize < 0) throw new InvalidDataException("下载大小不能为负数。");
+        if (!string.IsNullOrWhiteSpace(sha1) && (sha1.Length != 40 || !sha1.All(Uri.IsHexDigit)))
+            throw new InvalidDataException("下载 SHA-1 格式错误。");
 
         Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+        ValidateTarget(targetPath);
 
         // 本地已经有完全一致的文件（SHA-1 校验通过）就直接复制，不占带宽
-        if (LocalFileIndex.TryCopy(targetPath, sha1, expectedSize)) return targetPath;
+        if (reuseLocal && LocalFileIndex.TryCopy(targetPath, sha1, expectedSize, cancellationToken)) return targetPath;
 
-        var pool = new SourcePool(endpoints);
+        var pool = new SourcePool(endpoints, client);
         var size = expectedSize ?? await ProbeSizeAsync(pool, cancellationToken);
 
         // 这条下载会不会走代理：只有 Modrinth 的资源会被优先代理
-        var proxied = HttpUtil.ProxyConfigured
+        var proxied = reuseLocal && HttpUtil.ProxyConfigured
                       && endpoints.Any(endpoint => HttpUtil.IsModrinthResource(endpoint.Url));
 
         var tuning = Tuning.For(proxied);
@@ -172,40 +194,46 @@ public static class DownloadEngine
 
         try
         {
-        while (true)
-        {
-            try
+            while (true)
             {
-                if (!pool.SingleThreadOnly && size is >= MinSplitSize && pool.HasSplitSource)
+                try
                 {
-                    try
+                    // 没有可信内容哈希时，不拼接不同响应/不同源的字节。
+                    if (!string.IsNullOrWhiteSpace(sha1) && !pool.SingleThreadOnly && size is >= MinSplitSize && pool.HasSplitSource)
                     {
-                        await DownloadRangedAsync(pool, targetPath, size.Value, sha1, progress,
-                            tuning, pieceCap, cancellationToken);
+                        try
+                        {
+                            await DownloadRangedAsync(pool, targetPath, size.Value, sha1, progress,
+                                tuning, pieceCap, cancellationToken);
 
-                        return targetPath;
+                            return targetPath;
+                        }
+                        catch (RangeNotSupportedException ex)
+                        {
+                            AppLog.Info($"range unsupported, fallback single: {ex.Message}");
+                        }
+                        catch (Exception ex) when (ex is IOException or InvalidDataException)
+                        {
+                            AppLog.Info($"range failed, restart single: {ex.Message}");
+                            pool.BeginFallbackRound();
+                        }
                     }
-                    catch (RangeNotSupportedException ex)
-                    {
-                        AppLog.Info($"range unsupported, fallback single: {ex.Message}");
-                    }
+
+                    await DownloadSingleAsync(pool, targetPath, sha1, size, progress,
+                        tuning, cancellationToken);
+
+                    return targetPath;
                 }
-
-                await DownloadSingleAsync(pool, targetPath, sha1, expectedSize, progress,
-                    tuning, cancellationToken);
-
-                return targetPath;
+                catch (DownloadExhaustedException) when (pool.CanRetryAsOnce)
+                {
+                    // 所有源都失败过一次：把所有源重新启用，降级为「单线程 + 不续传」再试一轮。
+                    // 一部分源在多线程下会返回坏数据、或者 Range 行为异常，单线程能救回来（参考 PCL-CE）。
+                    // 镜像站（MCIM）是边下边缓存的，第一次经常只给半截文件，等一下再试往往就好了。
+                    var round = pool.BeginFallbackRound();
+                    AppLog.Info($"all sources failed, retry round {round}: {Path.GetFileName(targetPath)}");
+                    await Task.Delay(600, cancellationToken);
+                }
             }
-            catch (DownloadExhaustedException) when (pool.CanRetryAsOnce)
-            {
-                // 所有源都失败过一次：把所有源重新启用，降级为「单线程 + 不续传」再试一轮。
-                // 一部分源在多线程下会返回坏数据、或者 Range 行为异常，单线程能救回来（参考 PCL-CE）。
-                // 镜像站（MCIM）是边下边缓存的，第一次经常只给半截文件，等一下再试往往就好了。
-                var round = pool.BeginFallbackRound();
-                AppLog.Info($"all sources failed, retry round {round}: {Path.GetFileName(targetPath)}");
-                await Task.Delay(600, cancellationToken);
-            }
-        }
         }
         finally
         {
@@ -220,11 +248,13 @@ public static class DownloadEngine
             try
             {
                 using var head = new HttpRequestMessage(HttpMethod.Head, endpoint.Url);
-                using var response = await SendAsync(head, endpoint, cancellationToken);
+                using var response = await SendAsync(pool.Client, head, endpoint, cancellationToken);
 
-                if (response.IsSuccessStatusCode && response.Content.Headers.ContentLength is { } length)
+                if (response.StatusCode == HttpStatusCode.OK && response.Content.Headers.ContentLength is { } length
+                    && !response.Content.Headers.ContentEncoding.Any(encoding => encoding != "identity"))
                     return length;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 AppLog.Error(ex, $"probe head {endpoint.Url}");
@@ -234,14 +264,15 @@ public static class DownloadEngine
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, endpoint.Url);
                 request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0);
-                using var response = await SendAsync(request, endpoint, cancellationToken);
+                using var response = await SendAsync(pool.Client, request, endpoint, cancellationToken);
 
                 if (response.StatusCode == HttpStatusCode.PartialContent)
                 {
                     var range = response.Content.Headers.ContentRange;
-                    if (range?.Length is { } total) return total;
+                    if (range is { Unit: "bytes", From: 0, To: 0, Length: > 0 }) return range.Length;
                 }
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 AppLog.Error(ex, $"probe range {endpoint.Url}");
@@ -251,14 +282,17 @@ public static class DownloadEngine
         return null;
     }
 
-    private static async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+    private static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpRequestMessage request,
         DownloadEndpoint endpoint, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(5, endpoint.TimeoutSeconds)));
 
         // HttpUtil 已按域名排好「直连 / 代理」顺序，这里只负责发请求
-        return await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        request.Headers.AcceptEncoding.ParseAdd("identity");
+        try { return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token); }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        { throw new TimeoutException("下载请求响应头超时。", ex); }
     }
 
     private static async Task<int> ReadWithTimeoutAsync(Stream stream, byte[] buffer,
@@ -281,119 +315,130 @@ public static class DownloadEngine
         long? expectedSize, IProgress<DownloadProgress>? progress, Tuning tuning,
         CancellationToken cancellationToken)
     {
-        var temp = targetPath + ".part";
+        var temp = NewTemporaryPath(targetPath);
         Exception? lastError = null;
-
-        while (true)
+        try
         {
-            var endpoint = pool.Next(needSplit: false);
-
-            if (endpoint is null)
-                throw new DownloadExhaustedException(
-                    $"下载失败：{Path.GetFileName(targetPath)}（{lastError?.Message}）", lastError);
-
-            TryDelete(temp);
-
-            try
+            while (true)
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, endpoint.Url);
-                using var response = await SendAsync(request, endpoint, cancellationToken);
-                response.EnsureSuccessStatusCode();
+                cancellationToken.ThrowIfCancellationRequested();
+                var endpoint = pool.Next(needSplit: false);
 
-                // 服务器声明的长度和已知大小对不上：多半是镜像还没缓存完，直接换源，别白下
-                var declared = response.Content.Headers.ContentLength;
-                if (expectedSize is > 0 && declared is > 0 && declared != expectedSize)
-                    throw new InvalidDataException(
-                        $"内容长度不符：{declared}/{expectedSize}（{Path.GetFileName(targetPath)}）");
+                if (endpoint is null)
+                    throw new DownloadExhaustedException(
+                        $"下载失败：{Path.GetFileName(targetPath)}（{lastError?.Message}）", lastError);
 
-                var total = response.Content.Headers.ContentLength ?? expectedSize ?? 0;
-                var received = 0L;
-                var lastReport = Stopwatch.StartNew();
-                var lastBytes = 0L;
-
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
-
-                await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
-                await using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write,
-                                 FileShare.None, 81920,
-                                 FileOptions.Asynchronous | FileOptions.SequentialScan))
+                TryDelete(temp);
+                await Slots.WaitAsync(cancellationToken);
+                try
                 {
-                    var buffer = ArrayPool<byte>.Shared.Rent(81920);
+                    using var request = new HttpRequestMessage(HttpMethod.Get, endpoint.Url);
+                    using var response = await SendAsync(pool.Client, request, endpoint, cancellationToken);
+                    response.EnsureSuccessStatusCode();
+                    if (response.StatusCode != HttpStatusCode.OK) throw new InvalidDataException("完整下载必须返回 HTTP 200。");
+                    if (response.Content.Headers.ContentEncoding.Any(encoding => encoding != "identity"))
+                        throw new InvalidDataException("下载响应不允许内容压缩编码。");
 
-                    try
+                    // 服务器声明的长度和已知大小对不上：多半是镜像还没缓存完，直接换源，别白下
+                    var declared = response.Content.Headers.ContentLength;
+                    if (expectedSize is >= 0 && declared is >= 0 && declared != expectedSize)
+                        throw new InvalidDataException(
+                            $"内容长度不符：{declared}/{expectedSize}（{Path.GetFileName(targetPath)}）");
+
+                    var total = response.Content.Headers.ContentLength ?? expectedSize ?? 0;
+                    var received = 0L;
+                    var lastReport = Stopwatch.StartNew();
+                    var lastBytes = 0L;
+
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+
+                    await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
+                await using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write,
+                                     FileShare.None, 81920,
+                                     FileOptions.Asynchronous | FileOptions.SequentialScan))
                     {
-                        int read;
-                        while ((read = await ReadWithTimeoutAsync(source, buffer, tuning.StallSeconds,
-                                   cancellationToken)) > 0)
+                        var buffer = ArrayPool<byte>.Shared.Rent(81920);
+
+                        try
                         {
-                            if (total > 0 && read > total - received)
-                                throw new InvalidDataException("下载内容超出预期大小");
-                            await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                            hash.AppendData(buffer, 0, read);
-                            received += read;
-                            CountBytes(read);
-
-                            await Limiter.AcquireAsync(read, cancellationToken);
-
-                            if (lastReport.ElapsedMilliseconds >= 150)
+                            int read;
+                            while ((read = await ReadWithTimeoutAsync(source, buffer, tuning.StallSeconds,
+                                       cancellationToken)) > 0)
                             {
-                                var speed = (received - lastBytes)
-                                            / Math.Max(0.001, lastReport.Elapsed.TotalSeconds);
+                                if ((expectedSize.HasValue || declared.HasValue) && read > total - received)
+                                    throw new InvalidDataException("下载内容超出预期大小");
+                                await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                                hash.AppendData(buffer, 0, read);
+                                received += read;
+                                CountBytes(read);
 
-                                progress?.Report(new DownloadProgress(received, total, speed));
-                                lastReport.Restart();
-                                lastBytes = received;
+                                await Limiter.AcquireAsync(read, cancellationToken);
+
+                                if (lastReport.ElapsedMilliseconds >= 150)
+                                {
+                                    var speed = (received - lastBytes)
+                                                / Math.Max(0.001, lastReport.Elapsed.TotalSeconds);
+
+                                    progress?.Report(new DownloadProgress(received, total, speed));
+                                    lastReport.Restart();
+                                    lastBytes = received;
+                                }
                             }
                         }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(buffer);
+                        }
                     }
-                    finally
-                    {
-                        ArrayPool<byte>.Shared.Return(buffer);
-                    }
+
+                    if ((expectedSize.HasValue || declared.HasValue) && received != total)
+                        throw new InvalidDataException(
+                            $"下载不完整：{Path.GetFileName(targetPath)} {received}/{total}");
+
+                    var actual = Convert.ToHexString(hash.GetHashAndReset());
+
+                    if (!string.IsNullOrWhiteSpace(sha1)
+                        && !actual.Equals(sha1, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException($"校验失败：{Path.GetFileName(targetPath)}");
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ValidateTarget(targetPath);
+                    File.Move(temp, targetPath, overwrite: true);
+                    progress?.Report(new DownloadProgress(received, received, 0));
+                    return;
                 }
-
-                if (total > 0 && received != total)
-                    throw new InvalidDataException(
-                        $"下载不完整：{Path.GetFileName(targetPath)} {received}/{total}");
-
-                var actual = Convert.ToHexString(hash.GetHashAndReset());
-
-                if (!string.IsNullOrWhiteSpace(sha1)
-                    && !actual.Equals(sha1, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException($"校验失败：{Path.GetFileName(targetPath)}");
-
-                progress?.Report(new DownloadProgress(received, received, 0));
-                File.Move(temp, targetPath, overwrite: true);
-                return;
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                lastError = ex;
-                pool.Fail(endpoint, ex);
-                AppLog.Error(ex, $"single download failed: {endpoint.Url}");
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                    pool.Fail(endpoint, ex);
+                    AppLog.Error(ex, $"single download failed: {endpoint.Url}");
+                }
+                finally { Slots.Release(); }
             }
         }
+        finally { TryDelete(temp); }
     }
 
     private static async Task DownloadRangedAsync(SourcePool pool, string targetPath, long size,
         string? sha1, IProgress<DownloadProgress>? progress, Tuning tuning, int pieceCap,
         CancellationToken cancellationToken)
     {
-        var temp = targetPath + ".part";
-        var pieceCount = Math.Clamp((int)(size / tuning.PieceSize), 2, Math.Min(tuning.MaxPieces, pieceCap));
+        var temp = NewTemporaryPath(targetPath);
+        var pieceCount = (int)Math.Clamp(size / tuning.PieceSize, 2, Math.Min(tuning.MaxPieces, pieceCap));
         var pieceSize = (size + pieceCount - 1) / pieceCount;
 
         var received = 0L;
         var lastReport = Stopwatch.StartNew();
         var lastBytes = 0L;
+        var progressSync = new object();
 
         try
         {
-            await using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write,
+            await using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write,
                              FileShare.ReadWrite, 81920, FileOptions.Asynchronous))
             {
                 file.SetLength(size);
@@ -401,38 +446,55 @@ public static class DownloadEngine
 
             using var pieceCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var tasks = new List<Task>(pieceCount);
-
-            for (var i = 0; i < pieceCount; i++)
-            {
-                var start = i * pieceSize;
-                var end = Math.Min(size - 1, start + pieceSize - 1);
-
-                // 错峰启动：同时建一堆连接会把代理节点的队列塞满，前几秒快、后面全变慢
-                if (i > 0) await Task.Delay(120, cancellationToken);
-
-                tasks.Add(DownloadPieceWithFailoverAsync(pool, temp, start, end, size, tuning,
-                    pieceCts.Token, delta =>
-                    {
-                        var total = Math.Min(Interlocked.Add(ref received, delta), size);
-
-                        if (lastReport.ElapsedMilliseconds < 150) return;
-
-                        var speed = (total - lastBytes)
-                                    / Math.Max(0.001, lastReport.Elapsed.TotalSeconds);
-
-                        progress?.Report(new DownloadProgress(total, size, speed));
-                        lastReport.Restart();
-                        lastBytes = total;
-                    }));
-            }
+            Exception? firstFailure = null;
 
             try
             {
+                for (var i = 0; i < pieceCount; i++)
+                {
+                    var start = i * pieceSize;
+                    var end = Math.Min(size - 1, start + pieceSize - 1);
+
+                    // 错峰启动：同时建一堆连接会把代理节点的队列塞满，前几秒快、后面全变慢
+                    if (i > 0) await Task.Delay(120, pieceCts.Token);
+
+                    tasks.Add(RunPieceAsync(start, end));
+                }
                 await Task.WhenAll(tasks);
+
+                async Task RunPieceAsync(long start, long end)
+                {
+                    try
+                    {
+                        await DownloadPieceWithFailoverAsync(pool, temp, start, end, size, tuning,
+                        pieceCts.Token, delta =>
+                        {
+                            var total = Math.Min(Interlocked.Add(ref received, delta), size);
+                            lock (progressSync)
+                            {
+                                if (lastReport.ElapsedMilliseconds < 150) return;
+                                total = Interlocked.Read(ref received);
+                                var speed = (total - lastBytes) / Math.Max(0.001, lastReport.Elapsed.TotalSeconds);
+                                progress?.Report(new DownloadProgress(total, size, speed));
+                                lastReport.Restart();
+                                lastBytes = total;
+                            }
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        Interlocked.CompareExchange(ref firstFailure, ex, null);
+                        pieceCts.Cancel();
+                        throw;
+                    }
+                }
             }
             catch
             {
                 pieceCts.Cancel();
+                try { await Task.WhenAll(tasks); } catch { /* 所有分片已结束，保留原始异常 */ }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (firstFailure is not null) ExceptionDispatchInfo.Capture(firstFailure).Throw();
                 throw;
             }
 
@@ -449,8 +511,10 @@ public static class DownloadEngine
                     throw new InvalidDataException($"校验失败：{Path.GetFileName(targetPath)}");
             }
 
-            progress?.Report(new DownloadProgress(size, size, 0));
+            cancellationToken.ThrowIfCancellationRequested();
+            ValidateTarget(targetPath);
             File.Move(temp, targetPath, overwrite: true);
+            progress?.Report(new DownloadProgress(size, size, 0));
         }
         finally
         {
@@ -481,7 +545,7 @@ public static class DownloadEngine
 
             try
             {
-                await DownloadPieceAsync(endpoint, path, cursor, end, tuning, cancellationToken, onBytes);
+                await DownloadPieceAsync(pool.Client, endpoint, path, cursor, end, totalSize, tuning, cancellationToken, onBytes);
                 return;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -532,13 +596,14 @@ public static class DownloadEngine
         await Task.Delay(TimeSpan.FromMilliseconds(baseMs * jitter), cancellationToken);
     }
 
-    private static async Task DownloadPieceAsync(DownloadEndpoint endpoint, string path, PieceCursor cursor,
-        long end, Tuning tuning, CancellationToken cancellationToken, Action<long> onBytes)
+    private static async Task DownloadPieceAsync(HttpClient client, DownloadEndpoint endpoint, string path, PieceCursor cursor,
+        long end, long totalSize, Tuning tuning, CancellationToken cancellationToken, Action<long> onBytes)
     {
         var attempt = 0;
 
         while (true)
         {
+            if (cursor.Start > end) return;
             attempt++;
             await Slots.WaitAsync(cancellationToken);
 
@@ -547,13 +612,19 @@ public static class DownloadEngine
                 using var request = new HttpRequestMessage(HttpMethod.Get, endpoint.Url);
                 request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(cursor.Start, end);
 
-                using var response = await SendAsync(request, endpoint, cancellationToken);
+                using var response = await SendAsync(client, request, endpoint, cancellationToken);
 
                 if (response.StatusCode == HttpStatusCode.OK)
                     throw new RangeNotSupportedException("服务器忽略 Range，返回 200");
 
                 if (response.StatusCode != HttpStatusCode.PartialContent)
                     response.EnsureSuccessStatusCode();
+                var range = response.Content.Headers.ContentRange;
+                if (response.StatusCode != HttpStatusCode.PartialContent || range is null || range.Unit != "bytes"
+                    || range.From != cursor.Start || range.To != end || range.Length != totalSize
+                    || response.Content.Headers.ContentLength is { } lengthHeader && lengthHeader != end - cursor.Start + 1
+                    || response.Content.Headers.ContentEncoding.Any(encoding => encoding != "identity"))
+                    throw new RangeNotSupportedException("服务器返回错误的 Content-Range 或编码。");
 
                 await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
                 await using var file = new FileStream(path, FileMode.Open, FileAccess.Write,
@@ -672,6 +743,12 @@ public static class DownloadEngine
         }
     }
 
+    private static string NewTemporaryPath(string target)
+        => SafePaths.ResolveFile(Path.GetDirectoryName(target)!, Path.GetFileName(target) + "." + Guid.NewGuid().ToString("N") + ".part");
+
+    private static void ValidateTarget(string target)
+        => SafePaths.ResolveFile(Path.GetDirectoryName(target)!, Path.GetFileName(target));
+
     private sealed class SourcePool
     {
         private readonly object _lock = new();
@@ -679,8 +756,10 @@ public static class DownloadEngine
         private int _cursor;
         private int _fallbackRounds;
 
-        public SourcePool(IReadOnlyList<DownloadEndpoint> endpoints)
+        internal HttpClient Client { get; }
+        public SourcePool(IReadOnlyList<DownloadEndpoint> endpoints, HttpClient client)
         {
+            Client = client;
             _sources = endpoints.Select(endpoint => new Source(endpoint)).ToList();
         }
 
@@ -729,7 +808,7 @@ public static class DownloadEngine
             get
             {
                 lock (_lock)
-                    return _sources.Any(source => !source.Disabled && !source.RangeBroken
+                    return _sources.Any(source => source.Endpoint.AllowSplit && !source.Disabled && !source.RangeBroken
                                                   && !NoSplitHosts.Contains(source.Host));
             }
         }
@@ -756,7 +835,7 @@ public static class DownloadEngine
                 var source = _sources[(_cursor + i) % _sources.Count];
 
                 if (source.Disabled) continue;
-                if (needSplit && (source.RangeBroken || NoSplitHosts.Contains(source.Host))) continue;
+                if (needSplit && (!source.Endpoint.AllowSplit || source.RangeBroken || NoSplitHosts.Contains(source.Host))) continue;
                 if (skipCooling && IsCooling(source.Host)) continue;
 
                 _cursor = (_cursor + i + 1) % _sources.Count;
@@ -823,19 +902,19 @@ public static class DownloadEngine
                     return false;
 
                 case HttpRequestException http:
-                {
-                    var status = http.StatusCode;
+                    {
+                        var status = http.StatusCode;
 
-                    if (status is HttpStatusCode.NotFound
-                        or HttpStatusCode.BadGateway
-                        or HttpStatusCode.RequestedRangeNotSatisfiable)
-                        return true;
+                        if (status is HttpStatusCode.NotFound
+                            or HttpStatusCode.BadGateway
+                            or HttpStatusCode.RequestedRangeNotSatisfiable)
+                            return true;
 
-                    if (status is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
-                        return !source.Host.Contains("bmclapi", StringComparison.OrdinalIgnoreCase);
+                        if (status is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
+                            return !source.Host.Contains("bmclapi", StringComparison.OrdinalIgnoreCase);
 
-                    return false;
-                }
+                        return false;
+                    }
 
                 default:
                     return false;

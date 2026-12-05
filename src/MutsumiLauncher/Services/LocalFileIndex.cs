@@ -37,39 +37,55 @@ public static class LocalFileIndex
     /// 目标位置还没有这个文件时，尝试在本地找一份完全一致的文件复制过来。
     /// 返回 true 表示已经就位，不需要下载。
     /// </summary>
-    public static bool TryCopy(string targetPath, string? sha1, long? size)
+    public static bool TryCopy(string targetPath, string? sha1, long? size, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(sha1)) return false;
 
         var name = Path.GetFileName(targetPath);
         if (string.IsNullOrWhiteSpace(name)) return false;
 
         // 目标已经是对的，交给调用方
-        if (FileIntegrity.Matches(targetPath, sha1, size)) return true;
+        if (FileIntegrity.Matches(targetPath, sha1, size))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return true;
+        }
 
         var candidates = Lookup(name, size);
         if (candidates.Count == 0) return false;
 
         foreach (var candidate in candidates)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (candidate.Equals(targetPath, StringComparison.OrdinalIgnoreCase)) continue;
             if (!FileIntegrity.Matches(candidate, sha1, size)) continue;
 
+            string? temp = null;
             try
             {
                 var directory = Path.GetDirectoryName(targetPath);
                 if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
 
-                var temp = targetPath + ".reuse";
-                File.Copy(candidate, temp, overwrite: true);
+                temp = SafePaths.ResolveFile(directory!, name + "." + Guid.NewGuid().ToString("N") + ".reuse");
+                File.Copy(candidate, temp, overwrite: false);
+                if (!FileIntegrity.Matches(temp, sha1, size)) throw new IOException("本地复用文件复制校验失败。");
+                cancellationToken.ThrowIfCancellationRequested();
+                SafePaths.ResolveFile(directory!, name);
                 File.Move(temp, targetPath, overwrite: true);
 
                 AppLog.Info($"local reuse: {name} <- {candidate}");
                 return true;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 AppLog.Error(ex, $"reuse {candidate}");
+            }
+            finally
+            {
+                try { if (temp is not null && File.Exists(temp)) File.Delete(temp); }
+                catch (Exception ex) { AppLog.Error(ex, "reuse cleanup"); }
             }
         }
 

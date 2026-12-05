@@ -7,7 +7,7 @@ namespace MutsumiLauncher.Services;
 
 /// <summary>
 /// 统一的 HttpClient 工厂。
-/// 每条请求都会在「直连」和「代理」之间自动兜底：国内镜像域名优先直连，其余域名先走代理。
+/// 按当前模式在直连和可用代理间兜底；Modrinth CDN/显式 preferProxy 优先代理，其余优先直连。
 /// 代理是**每次请求现查**的（15 秒缓存），所以中途启动 Clash 不用重开启动器也能用上。
 /// </summary>
 public static class HttpUtil
@@ -28,7 +28,7 @@ public static class HttpUtil
     /// 图标请求通过 <see cref="Create"/> 的 preferProxy 参数单独强制走代理。
     /// </summary>
     public static bool IsModrinthResource(string url) =>
-        url.Contains("cdn.modrinth.com", StringComparison.OrdinalIgnoreCase);
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Equals("cdn.modrinth.com", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>当前配置下是否可能启用代理（auto / system / custom）。</summary>
     public static bool ProxyConfigured => Mode is "auto" or "system" or "custom";
@@ -38,14 +38,10 @@ public static class HttpUtil
 
     private static readonly TimeSpan ProxyTtl = TimeSpan.FromSeconds(15);
 
-    /// <summary>按 host:port 复用代理客户端，避免每次探测都新建 handler。</summary>
-    private static readonly ConcurrentDictionary<string, HttpClient> ProxyClients =
-        new(StringComparer.OrdinalIgnoreCase);
-
     public static HttpClient Create(TimeSpan? timeout = null, string? userAgent = null,
-        bool preferProxy = false)
+        bool preferProxy = false, bool decompress = true)
     {
-        var client = new HttpClient(new RouteHandler(Mode, preferProxy))
+        var client = new HttpClient(new RouteHandler(() => new RouteSettings(Mode, AppConfig.Current.ProxyHost, AppConfig.Current.ProxyPort), preferProxy, decompress: decompress))
         {
             Timeout = timeout ?? TimeSpan.FromMinutes(2),
         };
@@ -57,8 +53,9 @@ public static class HttpUtil
         return client;
     }
 
-    private static SocketsHttpHandler NewHandler() => new()
+    internal static SocketsHttpHandler NewHandler(bool decompress = true) => new()
     {
+        UseProxy = false,
         ConnectTimeout = TimeSpan.FromSeconds(15),
 
         // 连接复用：下载是一批一批来的，任务间隙别把连接回收掉，
@@ -67,7 +64,7 @@ public static class HttpUtil
         PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
         MaxConnectionsPerServer = 8,
 
-        AutomaticDecompression = DecompressionMethods.All,
+        AutomaticDecompression = decompress ? DecompressionMethods.All : DecompressionMethods.None,
     };
 
     /// <summary>从系统代理设置里读一个 endpoint；没配置时返回 null。</summary>
@@ -117,13 +114,12 @@ public static class HttpUtil
         try
         {
             using var client = new TcpClient();
-            var connect = client.ConnectAsync(host, port, cancellationToken).AsTask();
-
-            var completed = await Task.WhenAny(connect, Task.Delay(timeoutMs, cancellationToken))
-                .ConfigureAwait(false);
-
-            return completed == connect && connect.IsCompletedSuccessfully && client.Connected;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(timeoutMs);
+            await client.ConnectAsync(host, port, timeout.Token).ConfigureAwait(false);
+            return client.Connected;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch
         {
             return false;
@@ -131,9 +127,10 @@ public static class HttpUtil
     }
 
     /// <summary>按当前模式找一个可用代理；找不到返回 null（只用直连）。</summary>
-    private static async Task<(string Host, int Port)?> FindProxyAsync(string mode,
+    private static async Task<(string Host, int Port)?> FindProxyAsync(RouteSettings settings,
         CancellationToken cancellationToken)
     {
+        var mode = settings.Mode;
         if (mode is "auto" or "system")
         {
             if (SystemProxyEndpoint() is { } system
@@ -143,9 +140,8 @@ public static class HttpUtil
 
         if (mode == "custom")
         {
-            var config = AppConfig.Current;
-            var host = string.IsNullOrWhiteSpace(config.ProxyHost) ? "127.0.0.1" : config.ProxyHost.Trim();
-            var port = config.ProxyPort <= 0 ? 7890 : config.ProxyPort;
+            var host = string.IsNullOrWhiteSpace(settings.Host) ? "127.0.0.1" : settings.Host.Trim();
+            var port = settings.Port <= 0 ? 7890 : settings.Port;
 
             return await CanConnectAsync(host, port, 500, cancellationToken) ? (host, port) : null;
         }
@@ -162,20 +158,11 @@ public static class HttpUtil
         return null;
     }
 
-    private static HttpClient ProxyClientFor(string host, int port)
-    {
-        var key = host + ":" + port;
+    internal sealed record RouteSettings(string Mode, string Host = "127.0.0.1", int Port = 7890);
 
-        return ProxyClients.GetOrAdd(key, _ =>
-        {
-            var handler = NewHandler();
-            handler.UseProxy = true;
-            handler.Proxy = new WebProxy(host, port);
-
-            AppLog.Info($"代理：使用 {key}");
-            return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        });
-    }
+    internal static HttpClient CreateForTests(Func<RouteSettings> settings, HttpClient direct,
+        Func<RouteSettings, CancellationToken, Task<HttpClient?>> proxy, bool preferProxy = false)
+        => new(new RouteHandler(settings, preferProxy, direct, proxy));
 
     /// <summary>单次尝试的上限：一条路卡死时不要拖垮整个请求，好歹给另一条路一次机会。</summary>
     private static readonly TimeSpan AttemptTimeout = TimeSpan.FromSeconds(25);
@@ -183,7 +170,9 @@ public static class HttpUtil
     /// <summary>按顺序尝试直连 / 代理，前者失败自动换后者。</summary>
     private sealed class RouteHandler : HttpMessageHandler
     {
-        private readonly string _mode;
+        private readonly Func<RouteSettings> _settings;
+        private readonly Func<RouteSettings, CancellationToken, Task<HttpClient?>>? _resolveProxy;
+        private readonly ConcurrentDictionary<string, HttpClient> _proxyClients = new(StringComparer.OrdinalIgnoreCase);
         private readonly HttpClient _direct;
         private readonly object _sync = new();
 
@@ -191,45 +180,59 @@ public static class HttpUtil
         private string? _proxyKey;
         private DateTime _proxyResolvedAt = DateTime.MinValue;
         private bool _proxyProbeFailed;
+        private RouteSettings? _resolvedSettings;
 
-        /// <summary>本机代理（7890 之类）失败后的冷却时间，所有请求共享，别每次都白等一遍。</summary>
-        private static long _proxyDownUntilTicks;
+        /// <summary>本客户端按代理 endpoint 独立冷却，不污染其他代理/客户端。</summary>
+        private readonly ConcurrentDictionary<HttpClient, long> _proxyDownUntilTicks = new();
 
         private readonly bool _preferProxy;
+        private readonly bool _decompress;
 
-        public RouteHandler(string mode, bool preferProxy = false)
+        public RouteHandler(Func<RouteSettings> settings, bool preferProxy = false, HttpClient? direct = null,
+            Func<RouteSettings, CancellationToken, Task<HttpClient?>>? resolveProxy = null, bool decompress = true)
         {
-            _mode = mode;
+            _settings = settings;
+            _resolveProxy = resolveProxy;
             _preferProxy = preferProxy;
-            _direct = new HttpClient(NewHandler(), disposeHandler: false)
+            _decompress = decompress;
+            _direct = direct ?? new HttpClient(NewHandler(decompress))
             {
                 Timeout = Timeout.InfiniteTimeSpan,
             };
         }
 
         /// <summary>现查一次代理（15 秒内复用），中途开 Clash 也能用上。</summary>
-        private async Task<HttpClient?> ProxyAsync(CancellationToken cancellationToken)
+        private async Task<HttpClient?> ProxyAsync(RouteSettings settings, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (settings.Mode is not ("auto" or "system" or "custom")) return null;
+            if (_resolveProxy is not null) return await _resolveProxy(settings, cancellationToken).ConfigureAwait(false);
             lock (_sync)
             {
-                if (DateTime.UtcNow - _proxyResolvedAt < ProxyTtl) return _proxyClient;
+                if (settings == _resolvedSettings && DateTime.UtcNow - _proxyResolvedAt < ProxyTtl) return _proxyClient;
             }
 
             (string Host, int Port)? endpoint = null;
 
-            if (_mode is "auto" or "system" or "custom")
-                endpoint = await FindProxyAsync(_mode, cancellationToken).ConfigureAwait(false);
+            endpoint = await FindProxyAsync(settings, cancellationToken).ConfigureAwait(false);
 
             lock (_sync)
             {
                 _proxyResolvedAt = DateTime.UtcNow;
+                _resolvedSettings = settings;
 
                 if (endpoint is { } found)
                 {
                     var key = found.Host + ":" + found.Port;
                     if (!string.Equals(key, _proxyKey, StringComparison.OrdinalIgnoreCase))
                     {
-                        _proxyClient = ProxyClientFor(found.Host, found.Port);
+                        _proxyClient = _proxyClients.GetOrAdd(key, _ =>
+                        {
+                            var handler = NewHandler(_decompress);
+                            handler.UseProxy = true;
+                            handler.Proxy = new WebProxy(found.Host, found.Port);
+                            return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+                        });
                         _proxyKey = key;
                     }
 
@@ -255,10 +258,11 @@ public static class HttpUtil
             CancellationToken cancellationToken)
         {
             var url = request.RequestUri?.ToString() ?? string.Empty;
-            var proxy = await ProxyAsync(cancellationToken).ConfigureAwait(false);
+            var settings = _settings(); // 每条请求重新读取模式和 endpoint，旧客户端也立即生效。
+            var proxy = await ProxyAsync(settings, cancellationToken).ConfigureAwait(false);
 
             // 本机代理刚失败过就先用直连，别让每个请求都先白等一次握手超时
-            var proxyCooling = DateTime.UtcNow.Ticks < Interlocked.Read(ref _proxyDownUntilTicks);
+            var proxyCooling = proxy is not null && _proxyDownUntilTicks.TryGetValue(proxy, out var until) && DateTime.UtcNow.Ticks < until;
 
             var routes = BuildRoutes(url, proxyCooling ? null : proxy);
 
@@ -266,46 +270,43 @@ public static class HttpUtil
                     ? null
                     : await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
 
-                Exception? last = null;
+            Exception? last = null;
 
-                foreach (var route in routes)
+            foreach (var route in routes)
+            {
+                using var clone = Clone(request, body);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(AttemptTimeout);
+
+                try
                 {
-                    var clone = Clone(request, body);
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    timeout.CancelAfter(AttemptTimeout);
+                    // 这里只限制响应头等待；正文由调用方的读取 token/停滞超时管理。
+                    var response = await route.SendAsync(clone, HttpCompletionOption.ResponseHeadersRead,
+                        timeout.Token).ConfigureAwait(false);
 
-                    try
-                    {
-                        // 成功后不能释放 timeout：ResponseHeadersRead 的后续读取还挂着这个 token
-                        var response = await route.SendAsync(clone, HttpCompletionOption.ResponseHeadersRead,
-                            timeout.Token).ConfigureAwait(false);
+                    // 这条路通了，把冷却清掉
+                    if (ReferenceEquals(route, proxy))
+                        _proxyDownUntilTicks.TryRemove(proxy!, out _);
 
-                        // 这条路通了，把冷却清掉
-                        if (ReferenceEquals(route, proxy))
-                            Interlocked.Exchange(ref _proxyDownUntilTicks, 0);
-
-                        return response;
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        clone.Dispose();
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        clone.Dispose();
-                        last = ex;
-
-                        var label = ReferenceEquals(route, proxy) ? "代理" : "直连";
-
-                        AppLog.Info($"网络失败，换下一条路（{label}）：{url} -> {ex.Message}");
-
-                        // 挂掉的代理先冷静一会儿，别让每个请求都先白等一遍
-                        if (ReferenceEquals(route, proxy))
-                            Interlocked.Exchange(ref _proxyDownUntilTicks,
-                                DateTime.UtcNow.AddMinutes(5).Ticks);
-                    }
+                    return response;
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+
+                    var label = ReferenceEquals(route, proxy) ? "代理" : "直连";
+
+                    AppLog.Info($"网络失败，换下一条路（{label}）：{url} -> {ex.Message}");
+
+                    // 挂掉的代理先冷静一会儿，别让每个请求都先白等一遍
+                    if (ReferenceEquals(route, proxy))
+                        _proxyDownUntilTicks[proxy!] = DateTime.UtcNow.AddSeconds(15).Ticks;
+                }
+            }
 
             throw new HttpRequestException(BuildFailureMessage(last, proxy), last);
         }
@@ -375,6 +376,7 @@ public static class HttpUtil
             if (disposing)
             {
                 _direct.Dispose();
+                foreach (var client in _proxyClients.Values) client.Dispose();
             }
 
             base.Dispose(disposing);

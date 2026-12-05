@@ -15,9 +15,9 @@ public static class FileIntegrity
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists || info.Length == 0) return false;
+            if (!info.Exists || info.Length == 0 && size != 0) return false;
 
-            if (size is > 0 && info.Length != size.Value) return false;
+            if (size is >= 0 && info.Length != size.Value) return false;
             if (string.IsNullOrWhiteSpace(sha1)) return true;
 
             return Sha1Of(path).Equals(sha1.Trim(), StringComparison.OrdinalIgnoreCase);
