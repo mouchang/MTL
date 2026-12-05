@@ -22,6 +22,7 @@ public partial class ModManagePage : UserControl, IInstancePage
 
     /// <summary>更新进行中：此时不再让监听器插进来刷新，避免打断选中状态。</summary>
     private bool _updating;
+    private readonly Controls.LatestOperation _mutationView = new();
 
     /// <summary>下次重建列表后回到第 1 行（更新完成时置位）。</summary>
     private bool _scrollTopPending;
@@ -39,6 +40,8 @@ public partial class ModManagePage : UserControl, IInstancePage
         };
         Unloaded += (_, _) =>
         {
+            _mutationView.Cancel();
+            HideUpdateProgress();
             _updateCheck.Cancel();
             _presentation?.Cancel();
             _presentation?.Dispose();
@@ -57,6 +60,8 @@ public partial class ModManagePage : UserControl, IInstancePage
 
     public void SetInstance(string version)
     {
+        _mutationView.Cancel();
+        HideUpdateProgress();
         _version = version;
 
         var info = InstanceService.GetInfo(version);
@@ -144,6 +149,7 @@ public partial class ModManagePage : UserControl, IInstancePage
         var dir = ModsDir;
         Directory.CreateDirectory(dir);
 
+        foreach (var item in _items) item.SelectionChanged -= OnSelectionChanged;
         _items = [];
 
         try
@@ -234,6 +240,7 @@ public partial class ModManagePage : UserControl, IInstancePage
 
     private async Task CheckUpdatesAsync()
     {
+        if (_updating) return;
         if (string.IsNullOrWhiteSpace(_version)) return;
         var info = InstanceService.GetInfo(_version);
         if (info.Loader.Equals("原版", StringComparison.OrdinalIgnoreCase))
@@ -311,23 +318,8 @@ public partial class ModManagePage : UserControl, IInstancePage
             {
                 if (item.Update is not { } update) continue;
 
-                var file = update.Files.FirstOrDefault(f => f.Primary) ?? update.Files.FirstOrDefault();
-                if (file is null || string.IsNullOrWhiteSpace(file.Url)) continue;
-
-                long size = 0;
-
-                try
-                {
-                    size = new FileInfo(item.FullPath).Length;
-                }
-                catch
-                {
-                    // 文件刚好被移走也无所谓，记录用而已
-                }
-
-                entries[ModUpdateCache.KeyOf(item.FileName)] = new ModUpdateCache.Entry(
-                    update.Id, update.Name, update.VersionNumber, update.DatePublished,
-                    file.Url, file.Filename, file.Size, file.Hashes?.Sha1);
+                var entry = ModUpdateCache.Entry.Capture(update, item.ExtraDownloadUrls);
+                if (entry is not null) entries[ModUpdateCache.KeyOf(item.FileName)] = entry;
             }
 
             ModUpdateCache.Save(_version, entries);
@@ -341,205 +333,61 @@ public partial class ModManagePage : UserControl, IInstancePage
 
     private async void UpdateMod_Click(object sender, RoutedEventArgs e)
     {
-        if (_updating) return;
         if (sender is not Button { Tag: ModFileItem item } || item.Update is null)
             return;
-
-        var owner = Window.GetWindow(this) as MainWindow;
-
-        // 单条更新也走下载面板，用户能看到百分比
-        var task = DownloadCenter.Begin($"更新 {item.DisplayName}");
-        var versionNumber = item.Update!.VersionNumber;
-
-        _updating = true;
-        ShowUpdateProgress($"正在更新 {item.DisplayName}");
-
-        var progress = new Progress<DownloadProgress>(p =>
-        {
-            var percent = p.Total > 0 ? Math.Clamp(p.Received * 100.0 / p.Total, 0, 100) : 0;
-            DownloadCenter.Report(task, $"正在下载 {item.DisplayName}", percent, p.Received);
-
-            SetUpdateProgress(percent, $"正在更新 {item.DisplayName} · {percent:0}%");
-        });
-
-        try
-        {
-            if (await ApplyUpdateAsync(item, CreateUpdateRequest(item), owner, progress, task.Token))
-            {
-                DownloadCenter.Complete(task, "已更新");
-                owner?.ShowToast($"已更新 {item.DisplayName} → {versionNumber}");
-                Refresh();
-            }
-            else
-            {
-                DownloadCenter.Fail(task, "更新失败（详见日志）");
-            }
-        }
-        catch (OperationCanceledException) { DownloadCenter.Cancelled(task); }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "update mod");
-            DownloadCenter.Fail(task, "更新失败：" + ex.Message);
-        }
-        finally
-        {
-            HideUpdateProgress();
-            _updating = false;
-
-            // 单条更新后也回到顶部，和批量保持一致
-            _scrollTopPending = true;
-            Refresh();
-        }
+        await UpdateManyAsync([item], $"更新 {item.DisplayName}");
     }
 
     /// <summary>批量更新：挨个走同一条更新流程，失败的跳过继续。</summary>
     private async void UpdateAll_Click(object sender, RoutedEventArgs e)
     {
         if (_updating) return;
-        var owner = Window.GetWindow(this) as MainWindow;
         var targets = _items.Where(item => item.Update is not null).ToList();
 
         if (targets.Count == 0)
         {
-            owner?.ShowToast("没有可更新的 Mod。");
+            Toast("没有可更新的 Mod。");
             return;
         }
 
-        if (sender is Button button) button.IsEnabled = false;
-
-        try
-        {
-            await UpdateManyAsync(targets, owner, "更新 " + targets.Count + " 个 Mod");
-        }
-        finally
-        {
-            if (sender is Button current) current.IsEnabled = true;
-        }
-
-        _scrollTopPending = true;
-        Refresh();
+        await UpdateManyAsync(targets, "更新 " + targets.Count + " 个 Mod");
     }
 
     /// <summary>批量更新：在下载面板里显示总体进度（第几个 / 百分比）。</summary>
-    private async Task<int> UpdateManyAsync(List<ModFileItem> targets, MainWindow? owner, string title)
+    private async Task UpdateManyAsync(List<ModFileItem> targets, string title)
     {
-        if (targets.Count == 0) return 0;
-
-        var task = DownloadCenter.Begin(title);
-        var done = 0;
-        var processed = 0;
-        // 固定目标实例、文件及下载参数；切换页面不改变已排队的任务。
-        List<(ModFileItem Item, ModUpdateRequest Request)> requests;
-        try { requests = targets.Select(item => (item, CreateUpdateRequest(item))).ToList(); }
-        catch (Exception ex) { DownloadCenter.Fail(task, "更新参数无效：" + ex.Message); return 0; }
-
-        _updating = true;
-        ShowUpdateProgress(title);
-
+        if (_updating || targets.Count == 0) return;
+        ModUpdateJob[] requests;
         try
         {
-            using var operation = DataOperationGate.EnterOperation();
-            foreach (var (item, request) in requests)
-            {
-                task.Token.ThrowIfCancellationRequested();
-                var index = processed;
-                var current = item;
-                var captured = processed + 1;
-
-                var progress = new Progress<DownloadProgress>(p =>
-                {
-                    var sub = p.Total > 0 ? Math.Clamp(p.Received * 100.0 / p.Total, 0, 100) : 0;
-                    var overall = (index + sub / 100.0) * 100 / targets.Count;
-
-                    DownloadCenter.Report(task,
-                        "正在更新 " + current.DisplayName + "（" + captured + "/" + targets.Count + "）",
-                        overall, p.Received);
-
-                    SetUpdateProgress(overall,
-                        "正在更新 " + current.DisplayName + "（" + captured + "/" + targets.Count + " · " +
-                        sub.ToString("0") + "%）");
-                });
-
-                owner?.ShowToast("正在更新 " + item.DisplayName + "（" + captured + "/" + targets.Count + "）…");
-
-                if (await ApplyUpdateAsync(item, request, owner, progress, task.Token)) done++;
-                processed++;
-                DownloadCenter.Report(task, $"已处理 {processed}/{targets.Count}，成功 {done}", processed * 100.0 / targets.Count);
-            }
-            if (done == targets.Count) DownloadCenter.Complete(task, $"已更新全部 {done} 个 Mod");
-            else DownloadCenter.Fail(task, $"已处理 {processed}/{targets.Count}，成功 {done}，失败 {processed - done}");
+            requests = targets.Select(item => ModUpdateWorkflow.Capture(_version, item.FullPath, item.DisplayName,
+                item.Enabled, item.Update ?? throw new InvalidOperationException("Mod 更新信息已失效。"), item.ExtraDownloadUrls)).ToArray();
         }
-        catch (OperationCanceledException) { DownloadCenter.Cancelled(task, $"已取消，已处理 {processed}/{targets.Count}，成功 {done}"); }
-        catch (Exception ex) { AppLog.Error(ex, "batch update mods"); DownloadCenter.Fail(task, "更新失败：" + ex.Message); }
+        catch (Exception ex) { Toast("更新参数无效：" + ex.Message); return; }
+        var view = _mutationView.Begin();
+        var task = DownloadCenter.Begin(title);
+        _updating = true;
+        _updateCheck.Cancel();
+        StopBusy();
+        ShowUpdateProgress(title);
+        var acceptingProgress = true;
+        try
+        {
+            var progress = new Progress<ModUpdateProgress>(value =>
+            {
+                if (acceptingProgress && view.IsCurrent) SetUpdateProgress(value.Percent, value.Message);
+            });
+            var result = await new ModUpdateWorkflow().RunAsync(task, requests, progress);
+            if (view.IsCurrent) Toast((result.Cancelled ? "已取消，" : string.Empty) + result.Message);
+        }
         finally
         {
-            HideUpdateProgress();
+            acceptingProgress = false;
+            if (view.IsCurrent) HideUpdateProgress();
             _updating = false;
-        }
-
-        return done;
-    }
-
-    /// <summary>
-    /// 下载并替换一个 Mod：保留原来的启用/禁用状态，装好之后删掉旧文件。
-    /// 返回是否成功。
-    /// </summary>
-    private ModUpdateRequest CreateUpdateRequest(ModFileItem item)
-    {
-        var version = item.Update ?? throw new InvalidOperationException("Mod 更新信息已失效。");
-        var file = version.Files.FirstOrDefault(f => f.Primary) ?? version.Files.FirstOrDefault();
-        if (file is null || string.IsNullOrWhiteSpace(file.Url))
-            throw new InvalidOperationException("这个版本没有可下载的文件。");
-        var urls = new List<string> { file.Url };
-        urls.AddRange(item.ExtraDownloadUrls.Where(url => !string.IsNullOrWhiteSpace(url)));
-        urls.AddRange(DownloadSources.ModFile(file.Url).Select(endpoint => endpoint.Url));
-        return new ModUpdateRequest(Path.GetDirectoryName(item.FullPath)!, Path.GetFileName(item.FullPath),
-            PrefixedFileName(item, SafePaths.FileName(file.Filename)), item.Enabled,
-            urls.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), file.Hashes?.Sha1, file.Size > 0 ? file.Size : null);
-    }
-
-    private async Task<bool> ApplyUpdateAsync(ModFileItem item, ModUpdateRequest request, MainWindow? owner,
-        IProgress<DownloadProgress>? progress, CancellationToken token)
-    {
-        var instance = _version;
-        try
-        {
-            await ModUpdateService.ApplyAsync(request, progress, token);
-            AppLog.Info($"mod updated: {request.OldFile} -> {request.FileName}");
-
-            // 更新成功：把这条从持久化缓存里删掉，免得刷新后又冒出旧的「可更新」
-            item.ExtraDownloadUrls.Clear();
-            item.SetUpdate(null);
-            if (instance == _version && string.Equals(ModsDir, request.Directory, StringComparison.OrdinalIgnoreCase))
-                RemoveCachedUpdate(item);
-
-            return true;
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "update mod " + item.FileName);
-            owner?.ShowToast($"更新 {item.DisplayName} 失败：{ex.Message}");
-            return false;
-        }
-    }
-
-    /// <summary>更新完成后移除对应的缓存条目。</summary>
-    private void RemoveCachedUpdate(ModFileItem item)
-    {
-        if (string.IsNullOrWhiteSpace(_version)) return;
-
-        try
-        {
-            var cached = ModUpdateCache.Load(_version);
-            if (cached.Count == 0) return;
-
-            if (cached.Remove(ModUpdateCache.KeyOf(item.FileName)))
-                ModUpdateCache.Save(_version, cached);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "remove update cache");
+            // 任务的文件目标保持不变，完成后只刷新当前可见页面，不把旧实例模型写回。
+            _scrollTopPending = true;
+            if (IsLoaded) Refresh();
         }
     }
 
@@ -556,29 +404,10 @@ public partial class ModManagePage : UserControl, IInstancePage
         foreach (var item in _items)
         {
             if (!cached.TryGetValue(ModUpdateCache.KeyOf(item.FileName), out var entry)) continue;
-            if (entry.DownloadUrl is null) continue;
-
-            item.SetUpdate(new ModrinthVersion
-            {
-                Id = entry.VersionId,
-                Name = entry.Name,
-                VersionNumber = entry.VersionNumber,
-                VersionType = "release",
-                DatePublished = entry.DatePublished,
-                GameVersions = [],
-                Loaders = [],
-                Files =
-                [
-                    new ModrinthFile
-                    {
-                        Url = entry.DownloadUrl,
-                        Filename = entry.FileName,
-                        Primary = true,
-                        Size = entry.Size,
-                        Hashes = new ModrinthHashes { Sha1 = entry.Sha1 },
-                    },
-                ],
-            });
+            if (string.IsNullOrWhiteSpace(entry.DownloadUrl)) continue;
+            item.SetUpdate(entry.Restore());
+            if (!string.IsNullOrWhiteSpace(entry.Sha1) && entry.AlternateUrls is not null)
+                item.ExtraDownloadUrls.AddRange(entry.AlternateUrls);
 
             applied++;
         }
@@ -640,35 +469,9 @@ public partial class ModManagePage : UserControl, IInstancePage
     private async Task SetEnabledAsync(List<ModFileItem> items, bool enabled)
     {
         if (items.Count == 0) return;
-        using var mutation = TryBeginModMutation();
-        if (mutation is null) return;
-
-        var owner = Window.GetWindow(this) as MainWindow;
-
-        await Task.Run(() =>
-        {
-            foreach (var item in items)
-            {
-                try
-                {
-                    var target = enabled
-                        ? item.FullPath[..^".disabled".Length]
-                        : item.FullPath + ".disabled";
-
-                    if (string.Equals(target, item.FullPath, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!File.Exists(item.FullPath)) continue;
-
-                    File.Move(item.FullPath, target);
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Error(ex, "batch toggle " + item.FileName);
-                }
-            }
-        });
-
-        owner?.ShowToast($"已{(enabled ? "启用" : "禁用")} {items.Count} 个 Mod");
-        Refresh();
+        var directory = ModsDir;
+        var names = items.Select(item => item.FileName).ToArray();
+        await ExecuteFileOperationAsync(() => ModFileOperations.SetEnabledAsync(directory, names, enabled), enabled ? "启用" : "禁用");
     }
 
     private async void BatchUpdate_Click(object sender, RoutedEventArgs e)
@@ -677,56 +480,22 @@ public partial class ModManagePage : UserControl, IInstancePage
         var targets = SelectedItems.Where(item => item.CanUpdate).ToList();
         if (targets.Count == 0) return;
 
-        var owner = Window.GetWindow(this) as MainWindow;
-
-        SelectUpdateButton.IsEnabled = false;
-
-        try
-        {
-            await UpdateManyAsync(targets, owner, "更新 " + targets.Count + " 个 Mod");
-        }
-        finally
-        {
-            SelectUpdateButton.IsEnabled = true;
-        }
-
-        _scrollTopPending = true;
-        Refresh();
+        await UpdateManyAsync(targets, "更新 " + targets.Count + " 个 Mod");
     }
 
-    private void BatchDelete_Click(object sender, RoutedEventArgs e)
+    private async void BatchDelete_Click(object sender, RoutedEventArgs e)
     {
         var targets = SelectedItems;
         if (targets.Count == 0) return;
 
         var owner = Window.GetWindow(this);
+        var directory = ModsDir;
+        var names = targets.Select(item => item.FileName).ToArray();
         var answer = MessageBox.Show(owner!, $"确定删除选中的 {targets.Count} 个 Mod 文件吗？此操作不可撤销。",
             "删除 Mod", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
 
         if (answer != MessageBoxResult.OK) return;
-        using var mutation = TryBeginModMutation();
-        if (mutation is null) return;
-
-        var failed = 0;
-
-        foreach (var item in targets)
-        {
-            try
-            {
-                File.Delete(item.FullPath);
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                AppLog.Error(ex, "batch delete " + item.FileName);
-            }
-        }
-
-        (owner as MainWindow)?.ShowToast(failed == 0
-            ? $"已删除 {targets.Count} 个 Mod"
-            : $"删除完成，{failed} 个失败（详见日志）");
-
-        Refresh();
+        await ExecuteFileOperationAsync(() => ModFileOperations.DeleteAsync(directory, names), "删除");
     }
 
     /// <summary>在资源管理器里定位这个文件。</summary>
@@ -875,23 +644,6 @@ public partial class ModManagePage : UserControl, IInstancePage
         Controls.SlidingHighlight.Move(FilterIndicator, target, FilterHost, animate);
     }
 
-    /// <summary>「[中文名] 原文件名」，没有中文名就用原名。</summary>
-    private static string PrefixedFileName(ModFileItem item, string fileName)
-    {
-        var display = item.DisplayName?.Trim();
-
-        if (string.IsNullOrWhiteSpace(display) || display.Length < 2) return fileName;
-        if (display.StartsWith("[", StringComparison.Ordinal)) return fileName;
-        if (fileName.StartsWith(display, StringComparison.OrdinalIgnoreCase)) return fileName;
-
-        // 显示名本身就是文件名（没有中文名）时别加前缀
-        if (string.Equals(display, Path.GetFileNameWithoutExtension(fileName),
-                StringComparison.OrdinalIgnoreCase))
-            return fileName;
-
-        return $"[{display}] {fileName}";
-    }
-
     private void InstallNewMod_Click(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(_version)) return;
@@ -917,7 +669,7 @@ public partial class ModManagePage : UserControl, IInstancePage
         InstanceService.OpenFolder(ModsDir);
     }
 
-    private void InstallFromFile_Click(object sender, RoutedEventArgs e)
+    private async void InstallFromFile_Click(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(_version)) return;
 
@@ -928,91 +680,53 @@ public partial class ModManagePage : UserControl, IInstancePage
             Multiselect = true,
         };
 
-        if (dialog.ShowDialog() != true) return;
-        using var mutation = TryBeginModMutation();
-        if (mutation is null) return;
-
-        var dir = ModsDir;
-        Directory.CreateDirectory(dir);
-
-        var copied = 0;
-        foreach (var file in dialog.FileNames)
-        {
-            try
-            {
-                var target = Path.Combine(dir, Path.GetFileName(file));
-                File.Copy(file, target, overwrite: false);
-                copied++;
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error(ex, "copy mod");
-                Toast("复制失败：" + ex.Message);
-            }
-        }
-
-        Refresh();
-        if (copied > 0) Toast($"已安装 {copied} 个 Mod");
+        var directory = ModsDir;
+        var owner = Window.GetWindow(this);
+        if ((owner is null ? dialog.ShowDialog() : dialog.ShowDialog(owner)) != true) return;
+        var sources = dialog.FileNames;
+        await ExecuteFileOperationAsync(() => ModFileOperations.ImportAsync(directory, sources), "安装");
     }
 
-    private void ToggleMod_Click(object sender, RoutedEventArgs e)
+    private async void ToggleMod_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: ModFileItem item }) return;
-        using var mutation = TryBeginModMutation();
-        if (mutation is null) return;
-
-        try
-        {
-            if (item.Enabled)
-            {
-                var target = item.FullPath + ".disabled";
-                File.Move(item.FullPath, target);
-            }
-            else
-            {
-                var target = item.FullPath[..^".disabled".Length];
-                File.Move(item.FullPath, target);
-            }
-
-            Refresh();
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "toggle mod");
-            Toast("操作失败：" + ex.Message);
-        }
+        await SetEnabledAsync([item], !item.Enabled);
     }
 
-    private void DeleteMod_Click(object sender, RoutedEventArgs e)
+    private async void DeleteMod_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: ModFileItem item }) return;
 
         var owner = Window.GetWindow(this);
+        var directory = Path.GetDirectoryName(item.FullPath)!;
         if (!MessageDialog.Show(owner, "删除 Mod", $"确定删除「{item.DisplayName}」吗？", "删除")) return;
-        using var mutation = TryBeginModMutation();
-        if (mutation is null) return;
+        await ExecuteFileOperationAsync(() => ModFileOperations.DeleteAsync(directory, [item.FileName]), "删除");
+    }
 
+    private async Task ExecuteFileOperationAsync(Func<Task<ModFileOperationResult>> execute, string action)
+    {
+        if (_updating) { Toast("正在修改 Mod，请等待完成后再操作。"); return; }
+        var view = _mutationView.Begin();
+        _updating = true;
+        _updateCheck.Cancel();
+        StopBusy();
         try
         {
-            File.Delete(item.FullPath);
-            Refresh();
-            Toast("已删除 " + item.DisplayName);
+            var result = await execute();
+            if (view.IsCurrent)
+                Toast($"已{action} {result.Succeeded} 个 Mod" + (result.Failures.Count == 0 ? string.Empty
+                    : $"，{result.Failures.Count} 个失败：{result.Failures[0].Message}"));
         }
         catch (Exception ex)
         {
-            AppLog.Error(ex, "delete mod");
-            Toast("删除失败：" + ex.Message);
+            AppLog.Error(ex, "mod file operation");
+            if (view.IsCurrent) Toast(action + "失败：" + ex.Message);
         }
-    }
-
-    private IDisposable? TryBeginModMutation()
-    {
-        try
+        finally
         {
-            if (_updating) throw new InvalidOperationException("正在更新 Mod，请等待完成后再修改。");
-            return ModUpdateService.EnterMutation(ModsDir);
+            _updating = false;
+            if (IsLoaded) Refresh();
         }
-        catch (Exception ex) { Toast(ex.Message); return null; }
     }
 
     private static string Initials(string name)
