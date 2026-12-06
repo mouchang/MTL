@@ -17,8 +17,12 @@ public partial class ModManagePage : UserControl, IInstancePage
     private List<ModFileItem> _items = [];
 
     // MODS 目录实时监听：外部增删文件、我们自己改扩展名都会触发刷新
-    private FileSystemWatcher? _modsWatcher;
-    private System.Windows.Threading.DispatcherTimer? _refreshDebounce;
+    private Controls.ModDirectoryMonitor? _monitor;
+    private readonly ModDirectoryCatalog _catalog;
+    private readonly Controls.LatestOperation _scan = new();
+    private Task _scanTask = Task.CompletedTask;
+    private ModDirectorySnapshot? _snapshot;
+    private Controls.UiRefreshQueue? _filterRefresh;
 
     /// <summary>更新进行中：此时不再让监听器插进来刷新，避免打断选中状态。</summary>
     private bool _updating;
@@ -29,26 +33,30 @@ public partial class ModManagePage : UserControl, IInstancePage
     private CancellationTokenSource? _presentation;
     private readonly Controls.LatestOperation _updateCheck = new();
 
-    public ModManagePage()
+    public ModManagePage() : this(new()) { }
+
+    internal ModManagePage(ModDirectoryCatalog catalog)
     {
+        _catalog = catalog;
         InitializeComponent();
 
         Loaded += (_, _) =>
         {
             PlaceFilterIndicator(animate: false);
-            if (!string.IsNullOrWhiteSpace(_version)) { StartWatching(ModsDir); Refresh(); }
+            _filterRefresh ??= new(Dispatcher, ApplyFilter);
+            if (!string.IsNullOrWhiteSpace(_version)) StartWatching(ModsDir);
         };
         Unloaded += (_, _) =>
         {
             _mutationView.Cancel();
             HideUpdateProgress();
             _updateCheck.Cancel();
+            _scan.Cancel();
             _presentation?.Cancel();
             _presentation?.Dispose();
             _presentation = null;
-            _modsWatcher?.Dispose();
-            _modsWatcher = null;
-            _refreshDebounce?.Stop();
+            _monitor?.Dispose(); _monitor = null;
+            _filterRefresh?.Dispose(); _filterRefresh = null;
             BusyTranslate.BeginAnimation(TranslateTransform.XProperty, null);
         };
         IsVisibleChanged += (_, _) =>
@@ -61,18 +69,20 @@ public partial class ModManagePage : UserControl, IInstancePage
     public void SetInstance(string version)
     {
         _mutationView.Cancel();
+        _scan.Cancel();
+        _updateCheck.Cancel();
+        _presentation?.Cancel();
+        _snapshot = null;
+        foreach (var item in _items) { item.SelectionChanged -= OnSelectionChanged; item.PropertyChanged -= OnItemChanged; }
+        _items = [];
+        ApplyFilter();
+        RefreshSelectionBar();
         HideUpdateProgress();
         _version = version;
-
-        var info = InstanceService.GetInfo(version);
-        var supported = !info.Loader.Equals("原版", StringComparison.OrdinalIgnoreCase);
-
-        NoLoaderHint.Visibility = supported ? Visibility.Collapsed : Visibility.Visible;
-        InstallNewModButton.IsEnabled = supported;
-        InstallNewModButton.ToolTip = supported ? null : "原版没有加载器，无法安装 Mod";
+        InstallNewModButton.IsEnabled = false;
 
         if (IsLoaded) StartWatching(ModsDir);
-        Refresh();
+        else Refresh();
     }
 
     private string ModsDir => InstanceService.ModsDirFor(_version);
@@ -83,118 +93,71 @@ public partial class ModManagePage : UserControl, IInstancePage
     /// </summary>
     private void StartWatching(string dir)
     {
-        _modsWatcher?.Dispose();
-        _modsWatcher = null;
-
-        try
+        _monitor?.Dispose();
+        var version = _version;
+        var monitor = new Controls.ModDirectoryMonitor(Dispatcher, () =>
         {
-            Directory.CreateDirectory(dir);
-
-            _refreshDebounce ??= CreateDebounceTimer();
-
-            var watcher = new FileSystemWatcher(dir)
-            {
-                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
-                IncludeSubdirectories = false,
-                EnableRaisingEvents = true,
-            };
-
-            watcher.Created += (_, _) => ScheduleRefresh();
-            watcher.Deleted += (_, _) => ScheduleRefresh();
-            watcher.Renamed += (_, _) => ScheduleRefresh();
-            watcher.Changed += (_, _) => ScheduleRefresh();
-
-            _modsWatcher = watcher;
+            if (IsLoaded && !_updating && _version == version) Refresh();
+        });
+        _monitor = monitor;
+        _scanTask = WatchAsync();
+        async Task WatchAsync()
+        {
+            await monitor.StartAsync(dir);
+            // 订阅建立前的文件事件可能已经错过；在订阅就绪后补一次快照。
+            if (IsLoaded && ReferenceEquals(_monitor, monitor) && !_updating) await RefreshAsync();
         }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "watch mods " + dir);
-        }
-    }
-
-    private System.Windows.Threading.DispatcherTimer CreateDebounceTimer()
-    {
-        var timer = new System.Windows.Threading.DispatcherTimer
-        {
-            Interval = TimeSpan.FromMilliseconds(400),
-        };
-
-        timer.Tick += (_, _) =>
-        {
-            timer.Stop();
-            if (IsLoaded && !_updating) Refresh();
-        };
-
-        return timer;
-    }
-
-    private void ScheduleRefresh()
-    {
-        if (_updating || _refreshDebounce is null) return;
-
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            if (!IsLoaded || _updating) return;
-            _refreshDebounce.Stop();
-            _refreshDebounce.Start();
-        }));
     }
 
     public void Refresh()
     {
-        if (string.IsNullOrWhiteSpace(_version)) return;
+        if (string.IsNullOrWhiteSpace(_version) || _updating) return;
+        _scanTask = RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        var operation = _scan.Begin();
+        _snapshot = null;
         _updateCheck.Cancel();
         StopBusy();
-
-        var dir = ModsDir;
-        Directory.CreateDirectory(dir);
-
-        foreach (var item in _items) item.SelectionChanged -= OnSelectionChanged;
-        _items = [];
-
         try
         {
-            foreach (var file in Directory.EnumerateFiles(dir))
-            {
-                var name = Path.GetFileName(file);
-                bool enabled;
-
-                if (name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase))
-                    enabled = true;
-                else if (name.EndsWith(".jar.disabled", StringComparison.OrdinalIgnoreCase))
-                    enabled = false;
-                else
-                    continue;
-
-                var display = enabled
-                    ? Path.GetFileNameWithoutExtension(name)
-                    : Path.GetFileNameWithoutExtension(name[..^".disabled".Length]);
-
-                // 大小留空，渲染后由后台补：目录里几百个 jar 时同步读会明显卡顿
-                _items.Add(new ModFileItem
-                {
-                    FileName = name,
-                    DisplayName = display,   // 先用文件名占位，后台解析 jar 元数据后替换
-                    FullPath = file,
-                    Enabled = enabled,
-                    Initial = Initials(display),
-                });
-            }
+            var request = new ModDirectoryRequest(_version, ModsDir);
+            var result = await _catalog.LoadAsync(request, operation.Token);
+            if (!operation.IsCurrent) return;
+            PublishSnapshot(result);
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             AppLog.Error(ex, "scan mods");
+            if (operation.IsCurrent)
+            {
+                InstallNewModButton.IsEnabled = false;
+                EmptyText.Text = "读取 Mod 目录失败：" + ex.Message;
+                EmptyText.Visibility = Visibility.Visible;
+            }
         }
+    }
 
-        _items = _items
-            .OrderBy(item => item.DisplayName, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        ApplyCachedUpdates();
-
-        foreach (var item in _items) item.SelectionChanged += OnSelectionChanged;
-
-        SyncUpdateFilter();
+    private void PublishSnapshot(ModDirectorySnapshot snapshot)
+    {
+        _presentation?.Cancel(); _presentation?.Dispose(); _presentation = new();
+        var selected = _items.Where(item => item.IsSelected).Select(item => item.FileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in _items) { item.SelectionChanged -= OnSelectionChanged; item.PropertyChanged -= OnItemChanged; }
+        _snapshot = snapshot;
+        _items = snapshot.Files.Select(ModListPresentation.Create).ToList();
+        foreach (var item in _items)
+        {
+            item.IsSelected = selected.Contains(item.FileName);
+            item.SelectionChanged += OnSelectionChanged;
+            item.PropertyChanged += OnItemChanged;
+        }
+        var supported = !snapshot.Loader.Equals("原版", StringComparison.OrdinalIgnoreCase);
+        NoLoaderHint.Visibility = supported ? Visibility.Collapsed : Visibility.Visible;
+        InstallNewModButton.IsEnabled = supported;
+        InstallNewModButton.ToolTip = supported ? null : "原版没有加载器，无法安装 Mod";
 
         var enabledCount = _items.Count(item => item.Enabled);
         RefreshSelectionBar();
@@ -216,12 +179,18 @@ public partial class ModManagePage : UserControl, IInstancePage
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-        ApplyFilter();
+        SyncUpdateFilter();
 
         // 计数文字变了宽度就变，高亮块要跟着重新量一次
         PlaceFilterIndicator(animate: false);
 
-        // 界面已经出来了，大小和元数据在后台补
+        // 为全部文件补元数据，搜索词不再把未匹配文件挡在加载管线之外。
+        if (IsLoaded) _ = ModPresentationLoader.LoadAsync(_items, Dispatcher, _presentation.Token);
+    }
+
+    private void OnItemChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ModFileItem.DisplayName) && _query.Length > 0) _filterRefresh?.Request();
     }
 
     private async void CheckUpdates_Click(object sender, RoutedEventArgs e) => await CheckUpdatesAsync();
@@ -232,9 +201,10 @@ public partial class ModManagePage : UserControl, IInstancePage
         if (string.IsNullOrWhiteSpace(_version)) return;
 
         AppLog.Info($"mod auto check: version={_version}");
+        var version = _version;
         Dispatcher.BeginInvoke(new Action(() =>
         {
-            if (IsLoaded) _ = CheckUpdatesAsync();
+            if (IsLoaded && _version == version) _ = CheckUpdatesAsync();
         }), System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
@@ -242,7 +212,11 @@ public partial class ModManagePage : UserControl, IInstancePage
     {
         if (_updating) return;
         if (string.IsNullOrWhiteSpace(_version)) return;
-        var info = InstanceService.GetInfo(_version);
+        var version = _version;
+        var scan = _scanTask;
+        await scan;
+        if (!IsLoaded || _updating || version != _version || !ReferenceEquals(scan, _scanTask)
+            || _snapshot is not { } info || info.Request.Instance != version) return;
         if (info.Loader.Equals("原版", StringComparison.OrdinalIgnoreCase))
         {
             Toast("原版实例没有加载器，无法检查 Mod 更新。");
@@ -302,6 +276,7 @@ public partial class ModManagePage : UserControl, IInstancePage
 
         UpdatesFilter.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
+        RefreshSelectionBar();
         ApplyFilter();
         PlaceFilterIndicator(animate: false);
     }
@@ -367,6 +342,7 @@ public partial class ModManagePage : UserControl, IInstancePage
         var view = _mutationView.Begin();
         var task = DownloadCenter.Begin(title);
         _updating = true;
+        _scan.Cancel();
         _updateCheck.Cancel();
         StopBusy();
         ShowUpdateProgress(title);
@@ -389,30 +365,6 @@ public partial class ModManagePage : UserControl, IInstancePage
             _scrollTopPending = true;
             if (IsLoaded) Refresh();
         }
-    }
-
-    /// <summary>把上次检查更新的结果套回列表，刷新/重开实例后徽标不会消失。</summary>
-    private void ApplyCachedUpdates()
-    {
-        if (string.IsNullOrWhiteSpace(_version)) return;
-
-        var cached = ModUpdateCache.Load(_version);
-        if (cached.Count == 0) return;
-
-        var applied = 0;
-
-        foreach (var item in _items)
-        {
-            if (!cached.TryGetValue(ModUpdateCache.KeyOf(item.FileName), out var entry)) continue;
-            if (string.IsNullOrWhiteSpace(entry.DownloadUrl)) continue;
-            item.SetUpdate(entry.Restore());
-            if (!string.IsNullOrWhiteSpace(entry.Sha1) && entry.AlternateUrls is not null)
-                item.ExtraDownloadUrls.AddRange(entry.AlternateUrls);
-
-            applied++;
-        }
-
-        if (applied > 0) AppLog.Info($"mod updates cache: 还原 {applied} 条");
     }
 
     // ---------- 更新进度 ----------
@@ -540,31 +492,12 @@ public partial class ModManagePage : UserControl, IInstancePage
     {
         if (ModList is null) return;
 
-        IEnumerable<ModFileItem> items = _items;
-
-        items = _filter switch
-        {
-            "enabled" => items.Where(item => item.Enabled),
-            "disabled" => items.Where(item => !item.Enabled),
-            _ => items,
-        };
-
-        if (_filter == "updates")
-            items = items.Where(item => item.Update is not null);
-
-        if (_query.Length > 0)
-            items = items.Where(item =>
-                item.DisplayName.Contains(_query, StringComparison.OrdinalIgnoreCase));
-
-        var list = items.ToList();
+        var list = ModListPresentation.Filter(_items, _filter, _query);
 
         AppLog.Info($"mod filter: {_filter} 总={_items.Count} 可更新={_items.Count(item => item.Update is not null)} 显示={list.Count}");
 
-        ModList.ItemsSource = list;
-        _presentation?.Cancel();
-        _presentation?.Dispose();
-        _presentation = new CancellationTokenSource();
-        if (IsLoaded) _ = ModPresentationLoader.LoadAsync(list, Dispatcher, _presentation.Token);
+        var current = ModList.ItemsSource as List<ModFileItem>;
+        if (current is null || !current.SequenceEqual(list)) ModList.ItemsSource = list;
 
         // 更新完成后回到第 1 行：在这里做，列表数据是刚换上的，一定滚得动
         if (_scrollTopPending)
@@ -648,7 +581,8 @@ public partial class ModManagePage : UserControl, IInstancePage
     {
         if (string.IsNullOrWhiteSpace(_version)) return;
 
-        var info = InstanceService.GetInfo(_version);
+        var info = _snapshot;
+        if (info is null) return;
         var gameVersion = info.GameVersion;
 
         var loader = info.Loader switch
@@ -708,6 +642,7 @@ public partial class ModManagePage : UserControl, IInstancePage
         if (_updating) { Toast("正在修改 Mod，请等待完成后再操作。"); return; }
         var view = _mutationView.Begin();
         _updating = true;
+        _scan.Cancel();
         _updateCheck.Cancel();
         StopBusy();
         try
@@ -727,15 +662,6 @@ public partial class ModManagePage : UserControl, IInstancePage
             _updating = false;
             if (IsLoaded) Refresh();
         }
-    }
-
-    private static string Initials(string name)
-    {
-        var cleaned = name.Trim();
-        if (cleaned.Length == 0) return "M";
-
-        var first = char.ToUpperInvariant(cleaned[0]);
-        return first.ToString();
     }
 
     private void Toast(string message)

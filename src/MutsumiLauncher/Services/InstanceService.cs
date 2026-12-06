@@ -43,7 +43,9 @@ public static class InstanceService
 
     public static string ModsDirFor(string name) => Path.Combine(GameDirFor(name), "mods");
 
-    public static InstanceInfo GetInfo(string name)
+    public static InstanceInfo GetInfo(string name) => GetInfo(name, includeModCount: true);
+
+    internal static InstanceInfo GetInfo(string name, bool includeModCount)
     {
         var dir = DirFor(name);
         var jsonPath = Path.Combine(dir, $"{name}.json");
@@ -105,7 +107,7 @@ public static class InstanceService
             GameVersion = baseVersion ?? inheritsFrom ?? versionId,
             Loader = loader,
             Path = dir,
-            ModCount = CountMods(name),
+            ModCount = includeModCount ? CountMods(name) : 0,
         };
     }
 

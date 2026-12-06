@@ -10,11 +10,11 @@ internal sealed class UiRefreshQueue : IDisposable
     private readonly Action _refresh;
     private int _queued;
     private volatile bool _disposed;
-    internal UiRefreshQueue(Dispatcher dispatcher, Action refresh)
+    internal UiRefreshQueue(Dispatcher dispatcher, Action refresh, TimeSpan? interval = null)
     {
         _dispatcher = dispatcher;
         _refresh = refresh;
-        _timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromMilliseconds(100) };
+        _timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = interval ?? TimeSpan.FromMilliseconds(100) };
         _timer.Tick += Tick;
     }
     internal void Request()
