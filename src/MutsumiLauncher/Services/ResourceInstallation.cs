@@ -58,7 +58,11 @@ internal sealed class ResourceInstallation
     private static ResourceInstallResult CompletePack(DownloadTask task, string instance)
     {
         DownloadCenter.Complete(task, $"已安装整合包 {instance}");
-        InstanceInstalled?.Invoke(instance);
+        var handlers = InstanceInstalled;
+        if (handlers is not null)
+            foreach (Action<string> handler in handlers.GetInvocationList())
+                try { handler(instance); }
+                catch (Exception ex) { AppLog.Error(ex, "notify installed pack"); }
         return new(true, instance);
     }
 
