@@ -15,6 +15,7 @@ internal sealed record ResourceInstallRequest(string Title, string Directory, st
 }
 
 internal sealed record ResourceInstallResult(bool Succeeded, string? Instance = null, string? Error = null, bool Cancelled = false);
+internal sealed record ResourcePackImportRequest(string FilePath);
 
 /// <summary>下载、整合包导入、下载中心状态和重试的编排。不依赖窗口或列表控件。</summary>
 internal sealed class ResourceInstallation
@@ -27,7 +28,38 @@ internal sealed class ResourceInstallation
         Func<string, IProgress<InstallProgress>, CancellationToken, Task<string>>? import = null)
     {
         _download = download ?? ((file, directory, name, progress, token) => ResourceService.DownloadAsync(file, directory, name, progress, token));
-        _import = import ?? ((path, progress, token) => ModpackImporter.ImportAsync(path, progress, token));
+        _import = import ?? ((path, progress, token) => Task.Run(() => ModpackImporter.ImportAsync(path, progress, token), token));
+    }
+
+    internal async Task<ResourceInstallResult> ImportAsync(DownloadTask task, ResourcePackImportRequest request)
+    {
+        task.RetryAction = async () => await ImportAsync(DownloadCenter.Begin("导入整合包：" + System.IO.Path.GetFileName(request.FilePath)), request);
+        try
+        {
+            using var operation = DataOperationGate.EnterOperation();
+            task.Token.ThrowIfCancellationRequested();
+            var instance = await _import(request.FilePath,
+                new Progress<InstallProgress>(p => DownloadCenter.Report(task, p.Message, p.Percent)), task.Token);
+            return CompletePack(task, instance);
+        }
+        catch (OperationCanceledException)
+        {
+            DownloadCenter.Cancelled(task, "已取消导入");
+            return new(false, Cancelled: true);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex, "resource pack import");
+            DownloadCenter.Fail(task, "失败：" + ex.Message);
+            return new(false, Error: ex.Message);
+        }
+    }
+
+    private static ResourceInstallResult CompletePack(DownloadTask task, string instance)
+    {
+        DownloadCenter.Complete(task, $"已安装整合包 {instance}");
+        InstanceInstalled?.Invoke(instance);
+        return new(true, instance);
     }
 
     internal async Task<ResourceInstallResult> RunAsync(DownloadTask task, ResourceInstallRequest request)
@@ -52,9 +84,7 @@ internal sealed class ResourceInstallation
             }
             DownloadCenter.Report(task, "正在安装整合包…", 0);
             var instance = await _import(path, new Progress<InstallProgress>(p => DownloadCenter.Report(task, p.Message, p.Percent)), task.Token);
-            DownloadCenter.Complete(task, $"已安装整合包 {instance}");
-            InstanceInstalled?.Invoke(instance);
-            return new(true, instance);
+            return CompletePack(task, instance);
         }
         catch (OperationCanceledException)
         {

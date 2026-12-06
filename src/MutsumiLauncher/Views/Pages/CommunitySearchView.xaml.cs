@@ -1,4 +1,3 @@
-using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -18,7 +17,6 @@ public partial class CommunitySearchView : UserControl
     private string _kind = "mod";
     private string _projectType = "mod";
     private int _page;
-    private long _totalHits;
     private int _pageCount = 1;
     private string? _presetGameVersion;
     private string? _presetLoader;
@@ -31,6 +29,8 @@ public partial class CommunitySearchView : UserControl
     private readonly Controls.LatestOperation _categories = new();
     private readonly Controls.LatestOperation _versions = new();
     private readonly Controls.LatestOperation _preset = new();
+    private readonly Controls.LatestOperation _importView = new();
+    private bool _importing;
     private ResourceSearchRequest? _request;
     private bool _resumeSearch;
 
@@ -49,6 +49,7 @@ public partial class CommunitySearchView : UserControl
             _resumeSearch = true;
             _search.Cancel(); _prefetch.Cancel(); _refresh.Cancel();
             _categories.Cancel(); _versions.Cancel(); _preset.Cancel();
+            _importView.Cancel();
             _prefetchedPage = -1;
             _prefetching = false;
             Loading.IsActive = false;
@@ -98,7 +99,6 @@ public partial class CommunitySearchView : UserControl
     /// <summary>清空结果区，只留加载指示。</summary>
     private void ClearResults()
     {
-        _totalHits = 0;
         _pageCount = 0;
         ResultsList.ItemsSource = null;
         ResultsList.RenderTransform = null;
@@ -124,14 +124,12 @@ public partial class CommunitySearchView : UserControl
             TypeCombo.Items.Clear();
             TypeCombo.Items.Add(new ComboBoxItem { Content = "全部", Tag = string.Empty });
 
-            foreach (var name in categories)
+            foreach (var option in ResourceSearchFilters.Categories(categories))
             {
-                if (!CategoryNames.IsVisible(name)) continue;
-
                 TypeCombo.Items.Add(new ComboBoxItem
                 {
-                    Content = CategoryNames.Chinese(name),
-                    Tag = name,
+                    Content = option.Label,
+                    Tag = option.Value,
                 });
             }
 
@@ -304,6 +302,7 @@ public partial class CommunitySearchView : UserControl
     private async Task RunSearchAsync(int page = 0)
     {
         var operation = _search.Begin();
+        _importView.Cancel();
         _refresh.Cancel();
         _prefetch.Cancel();
         _prefetching = false;
@@ -327,22 +326,12 @@ public partial class CommunitySearchView : UserControl
             // 翻页点得太快时，前一次（更慢的）请求可能后返回 —— 别让它覆盖当前页
             if (!operation.IsCurrent) return;
 
-            _totalHits = result.Total;
             _pageCount = result.PageCount;
 
             // 同一个资源在 Modrinth / CurseForge 的两条结果合并成一张卡片（顶部来源标签切换）
             var items = ResourceService.GroupResults(result.Hits)
-                .Select(group =>
-                {
-                    var card = new SearchResultCard(group);
-
-                    // 译名表只有 Mod 这一套数据，光影 / 资源包 / 整合包不套用
-                    if (IsMod(card.Current.Hit.ProjectType))
-                        card.ChineseTitle = McmodIndex.ChineseFor(card.Current.Hit.Slug, card.Title)
-                                            ?? TranslationTable.ChineseFor(card.Title);
-
-                    return card;
-                })
+                .Select(group => new SearchResultCard(group, item => IsMod(item.Hit.ProjectType)
+                    ? McmodIndex.ChineseFor(item.Hit.Slug, item.Title) ?? TranslationTable.ChineseFor(item.Title) : null))
                 .ToList();
 
             ResultsList.ItemsSource = items;
@@ -497,17 +486,8 @@ public partial class CommunitySearchView : UserControl
             if (!operation.IsCurrent) return;
             if (tags.Count == 0) return;
 
-            var releases = tags
-                .Where(t => t.VersionType.Equals("release", StringComparison.OrdinalIgnoreCase))
-                .Select(t => t.Version)
-                .ToList();
-
-            var versions = (releases.Count > 0 ? releases : tags.Select(t => t.Version).ToList())
-                .Distinct()
-                .Take(80)
-                .ToList();
-
             var selected = GameVersion();
+            var versions = ResourceSearchFilters.Versions(tags, selected);
 
             VersionCombo.Items.Clear();
             VersionCombo.Items.Add(AllVersionsLabel);
@@ -518,7 +498,7 @@ public partial class CommunitySearchView : UserControl
 
             if (selected is not null)
             {
-                var index = VersionCombo.Items.IndexOf(selected);
+                var index = VersionCombo.Items.Cast<string>().ToList().FindIndex(version => version.Equals(selected, StringComparison.OrdinalIgnoreCase));
 
                 if (index > 0) VersionCombo.SelectedIndex = index;
             }
@@ -578,28 +558,6 @@ public partial class CommunitySearchView : UserControl
         "shader" => "shader",
         _ => "mod",
     };
-
-    private static string FolderFor(string projectType) => projectType switch
-    {
-        "resourcepack" => "resourcepacks",
-        "shader" => "shaderpacks",
-        "datapack" => "datapacks",
-        "modpack" => "modpacks",
-        _ => "mods",
-    };
-
-    /// <summary>开了版本隔离就装进 versions/&lt;版本&gt;，否则装到游戏根目录。</summary>
-    private static string GameDir()
-    {
-        var config = AppConfig.Current;
-        if (config.VersionIsolation && !string.IsNullOrWhiteSpace(config.SelectedVersion))
-        {
-            var dir = Path.Combine(GamePaths.VersionsDir, config.SelectedVersion);
-            if (Directory.Exists(dir)) return dir;
-        }
-
-        return GamePaths.Root;
-    }
 
     private async void Search_Click(object sender, RoutedEventArgs e) => await RunSearchAsync(0);
 
@@ -662,50 +620,46 @@ public partial class CommunitySearchView : UserControl
 
     private async void InstallPack_Click(object sender, RoutedEventArgs e)
     {
+        if (_importing) return;
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
             Title = "选择整合包",
             Filter = "Modrinth 整合包 (*.mrpack)|*.mrpack|所有文件 (*.*)|*.*",
         };
 
-        if (dialog.ShowDialog() != true) return;
+        if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
 
         await ImportPackAsync(dialog.FileName);
     }
 
     private async Task ImportPackAsync(string filePath)
     {
+        if (_importing) return;
+        _importing = true;
+        var view = _importView.Begin();
         var owner = Window.GetWindow(this) as MainWindow;
         var task = DownloadCenter.Begin($"导入整合包：{System.IO.Path.GetFileName(filePath)}");
-        task.RetryAction = () => ImportPackAsync(filePath);
-
+        StatusText.Text = "正在导入整合包…";
         try
         {
-            var progress = new Progress<InstallProgress>(p =>
-            {
-                StatusText.Text = p.Message;
-                DownloadCenter.Report(task, p.Message, p.Percent);
-            });
-
-            var instance = await ModpackImporter.ImportAsync(filePath, progress, task.Token);
-
-            StatusText.Text = $"整合包已导入：{instance}";
-            DownloadCenter.Complete(task, $"已导入 {instance}");
-            owner?.ShowToast($"整合包已导入：{instance}");
-            owner?.RefreshInstances();
+            var result = await new ResourceInstallation().ImportAsync(task, new(System.IO.Path.GetFullPath(filePath)));
+            if (!view.IsCurrent) return;
+            var message = result.Succeeded ? $"整合包已导入：{result.Instance}"
+                : result.Cancelled ? "已取消导入" : "导入失败：" + result.Error;
+            StatusText.Text = message;
+            owner?.ShowToast(message);
         }
         catch (OperationCanceledException)
         {
-            StatusText.Text = "已取消导入";
+            if (view.IsCurrent) StatusText.Text = "已取消导入";
             DownloadCenter.Cancelled(task);
-            owner?.ShowToast("已取消导入");
         }
         catch (Exception ex)
         {
             AppLog.Error(ex, "import modpack");
-            StatusText.Text = "导入失败：" + ex.Message;
+            if (view.IsCurrent) StatusText.Text = "导入失败：" + ex.Message;
             DownloadCenter.Fail(task, "失败：" + ex.Message);
-            owner?.ShowToast("导入失败：" + ex.Message);
         }
+        finally { _importing = false; }
     }
 }
