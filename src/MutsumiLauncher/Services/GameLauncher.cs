@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
-using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -19,35 +18,16 @@ public sealed record LaunchOptions(string PlayerName, string Uuid, string Access
 /// <summary>准备并启动一个已安装版本：解压 natives、拼 classpath、替换参数、选 Java、拉资源索引。</summary>
 public sealed class GameLauncher
 {
-    private static readonly object ProcessLock = new();
+    private static readonly GameProcessSupervisor Processes = new();
 
     /// <summary>当前正在运行的游戏进程（供启动面板强制关闭）。</summary>
-    public static Process? ActiveProcess { get; private set; }
+    public static Process? ActiveProcess => Processes.ActiveProcess;
 
     /// <summary>最近一次游戏进程的退出码（供启动面板判断是否崩溃）。</summary>
-    public static int? LastExitCode { get; private set; }
+    public static int? LastExitCode => Processes.State.ExitCode;
+    internal static GameProcessState ProcessState => Processes.State;
 
-    public static bool KillActive()
-    {
-        lock (ProcessLock)
-        {
-            try
-            {
-                if (ActiveProcess is null || ActiveProcess.HasExited) return false;
-
-                ActiveProcess.Kill(entireProcessTree: true);
-                ActiveProcess.WaitForExit(3000);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error(ex, "kill game process");
-                return false;
-            }
-        }
-    }
-
-    private static readonly HttpClient Http = HttpUtil.Create(TimeSpan.FromMinutes(5));
+    public static bool KillActive() => Processes.KillActive();
 
     public static IReadOnlyList<string> InstalledVersions()
         => InstalledVersions(GamePaths.VersionsDir);
@@ -237,7 +217,7 @@ public sealed class GameLauncher
 
         var logDir = Path.Combine(GamePaths.Root, "logs");
         Directory.CreateDirectory(logDir);
-        var logPath = Path.Combine(logDir, $"{id}-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+        var logPath = Path.Combine(logDir, $"{id}-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.log");
 
         progress?.Report(new LaunchProgress(90, "启动游戏…"));
 
@@ -254,56 +234,23 @@ public sealed class GameLauncher
         // 不记录完整参数：第三方 profile 可以把 token 放在任意参数中。
         AppLog.Info($"launch prepared: instance={id}, java={java.ExecutablePath}, memory={options.MemoryMb} MB");
 
-        var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
-        process.OutputDataReceived += (_, e) => { if (e.Data is not null) AppendLine(logPath, e.Data); };
-        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) AppendLine(logPath, e.Data); };
+        var started = Processes.Start(startInfo, logPath, () => new RunningLeases(instance), cancellationToken,
+            _ => progress?.Report(new LaunchProgress(100, $"已启动 {id}（Java {java.Version}）")));
+        AppLog.Info($"launch {id} with {java.ExecutablePath}, pid {started.ProcessId}");
+        return new LaunchResult(true, $"已启动 {id}（Java {java.Version}）", logPath, started.ProcessId);
+    }
 
-        var runningLease = DataOperationGate.EnterOperation();
-        var runningInstance = instance.Retain();
-        process.Exited += (_, _) =>
+    private sealed class RunningLeases : IDisposable
+    {
+        private readonly IDisposable _operation;
+        private readonly IDisposable _instance;
+        internal RunningLeases(InstanceOperationGate.Lease instance)
         {
-            try
-            {
-                LastExitCode = process.ExitCode;
-            }
-            catch
-            {
-                LastExitCode = null;
-            }
-
-            lock (ProcessLock)
-            {
-                if (ReferenceEquals(ActiveProcess, process)) ActiveProcess = null;
-            }
-            runningLease.Dispose();
-            runningInstance.Dispose();
-        };
-
-        var started = false;
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            lock (ProcessLock)
-            {
-                LastExitCode = null;
-                process.Start();
-                started = true;
-                ActiveProcess = process;
-            }
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
+            _operation = DataOperationGate.EnterOperation();
+            try { _instance = instance.Retain(); }
+            catch { _operation.Dispose(); throw; }
         }
-        catch
-        {
-            // 已启动的进程继续持有租约到退出；启动失败才立即释放。
-            if (!started) { runningInstance.Dispose(); runningLease.Dispose(); process.Dispose(); }
-            throw;
-        }
-
-        AppLog.Info($"launch {id} with {java.ExecutablePath}, pid {process.Id}");
-        progress?.Report(new LaunchProgress(100, $"已启动 {id}（Java {java.Version}）"));
-
-        return new LaunchResult(true, $"已启动 {id}（Java {java.Version}）", logPath, process.Id);
+        public void Dispose() { try { _instance.Dispose(); } finally { _operation.Dispose(); } }
     }
 
     /// <summary>
@@ -723,18 +670,6 @@ public sealed class GameLauncher
         catch (Exception ex)
         {
             AppLog.Error(ex, $"extract natives {Path.GetFileName(jarPath)}");
-        }
-    }
-
-    private static void AppendLine(string path, string line)
-    {
-        try
-        {
-            File.AppendAllText(path, LogRedactor.Redact(line) + Environment.NewLine);
-        }
-        catch
-        {
-            // 日志失败不影响游戏
         }
     }
 

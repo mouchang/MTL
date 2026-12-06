@@ -89,14 +89,13 @@ public partial class LaunchPanelView : UserControl
     {
         if (!_running) return;
 
-        var process = GameLauncher.ActiveProcess;
-
-        if (process is not null && !process.HasExited) return;
+        var process = GameLauncher.ProcessState;
+        if (process.Running) return;
 
         _running = false;
         _timer.Stop();
 
-        var exitCode = GameLauncher.LastExitCode ?? 0;
+        var exitCode = process.ExitCode ?? -1;
 
         if (exitCode == 0)
         {
