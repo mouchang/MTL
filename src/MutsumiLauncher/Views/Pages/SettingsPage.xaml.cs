@@ -16,6 +16,13 @@ public partial class SettingsPage : UserControl
     private bool _memoryLoading;
     private bool _themeLoading;
     private bool _isolationLoading;
+    private readonly Controls.LatestOperation _javaLoad = new();
+    private readonly Controls.LatestOperation _cacheLoad = new();
+    private readonly Controls.LatestOperation _pathView = new();
+    private readonly Controls.LatestOperation _updateView = new();
+    private readonly DirectoryChangeWorkflow _directoryChanges = new();
+    private bool _javaReady;
+    private bool _clearingCache;
 
     /// <summary>拖内存滑块会连续触发 ValueChanged，攒一下再落盘，别每跳一格就写一次配置。</summary>
     private readonly System.Windows.Threading.DispatcherTimer _saveDebounce = new()
@@ -102,15 +109,30 @@ public partial class SettingsPage : UserControl
 
         Loaded += async (_, _) =>
         {
-            if (_loaded) return;
-            _loaded = true;
-
-            LoadTheme();
-            LoadIsolation();
-            LoadSourceInfo();
-            LoadMemoryInfo();
-            await LoadCacheInfoAsync();
-            await LoadJavaAsync();
+            RefreshPaths();
+            if (!_loaded)
+            {
+                _loaded = true;
+                LoadTheme();
+                LoadIsolation();
+                LoadSourceInfo();
+                LoadMemoryInfo();
+            }
+            var cache = _clearingCache ? Task.CompletedTask : LoadCacheInfoAsync();
+            var java = _javaReady ? Task.CompletedTask : LoadJavaAsync();
+            await Task.WhenAll(cache, java);
+        };
+        Unloaded += (_, _) =>
+        {
+            _javaLoad.Cancel();
+            _cacheLoad.Cancel();
+            _pathView.Cancel();
+            _updateView.Cancel();
+            if (_saveDebounce.IsEnabled)
+            {
+                _saveDebounce.Stop();
+                AppConfig.Current.Save();
+            }
         };
     }
 
@@ -251,7 +273,7 @@ public partial class SettingsPage : UserControl
 
         ThemeCustomPanel.Visibility = mode == AppTheme.Custom ? Visibility.Visible : Visibility.Collapsed;
 
-        BuildCustomColorRows();
+        if (mode == AppTheme.Custom) CustomColorList.RefreshColors();
 
         _themeLoading = false;
     }
@@ -271,160 +293,9 @@ public partial class SettingsPage : UserControl
 
         ThemeCustomPanel.Visibility = mode == AppTheme.Custom ? Visibility.Visible : Visibility.Collapsed;
 
-        if (mode == AppTheme.Custom) BuildCustomColorRows();
-
         // 切到自定义时要带上当前的起始配色，别被 SetTheme 的默认值重置成明亮
         ThemeService.SetTheme(mode, mode == AppTheme.Custom && CustomBaseDarkRadio.IsChecked == true);
-    }
-
-    /// <summary>自定义主题：按分组把「明亮 / 暗色」里不同的颜色铺成小卡片，逐项可改。</summary>
-    private void BuildCustomColorRows()
-    {
-        if (CustomColorList is null) return;
-
-        CustomColorList.Children.Clear();
-
-        string[] order = ["文字", "主色", "表面与背景", "描边与分隔", "状态色", "阴影"];
-
-        var groups = ThemeService.EditableKeys
-            .GroupBy(ThemeService.KeyGroup)
-            .ToDictionary(g => g.Key, g => g.ToList());
-
-        foreach (var name in order.Concat(groups.Keys.Where(k => !order.Contains(k))))
-        {
-            if (!groups.TryGetValue(name, out var keys) || keys.Count == 0) continue;
-
-            CustomColorList.Children.Add(new TextBlock
-            {
-                Text = name,
-                FontSize = 12,
-                Foreground = (Brush)FindResource("InkMute"),
-                Margin = new Thickness(2, 10, 0, 6),
-            });
-
-            var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
-            foreach (var key in keys) wrap.Children.Add(BuildColorCard(key));
-            CustomColorList.Children.Add(wrap);
-        }
-    }
-
-    private UIElement BuildColorCard(string key)
-    {
-        var current = ThemeService.CustomColorText(key);
-        var customized = ThemeService.IsCustomized(key);
-
-        var swatch = new Border
-        {
-            Width = 18,
-            Height = 18,
-            CornerRadius = new CornerRadius(5),
-            Background = new SolidColorBrush(ThemeService.ParseColor(current)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x40, 0, 0, 0)),
-            BorderThickness = new Thickness(1),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-
-        var label = new TextBlock
-        {
-            Text = ThemeService.KeyLabel(key),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0, 8, 0),
-            FontSize = 12.5,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-
-        var box = new TextBox
-        {
-            Text = current,
-            Width = 96,
-            Height = 24,
-            FontSize = 11,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            Style = (Style)FindResource("MtlTextBox"),
-            ToolTip = "输入 #AARRGGBB 或 #RRGGBB",
-        };
-
-        var reset = new Button
-        {
-            Content = "↺",
-            Width = 24,
-            Height = 24,
-            Margin = new Thickness(6, 0, 0, 0),
-            FontSize = 12,
-            Style = (Style)FindResource("SecondaryButton"),
-            ToolTip = "恢复这一项",
-            Visibility = customized ? Visibility.Visible : Visibility.Collapsed,
-        };
-
-        box.TextChanged += (_, _) =>
-        {
-            if (_themeLoading) return;
-            if (!IsValidHex(box.Text)) return;
-
-            ThemeService.SetCustomColor(key, box.Text);
-            swatch.Background = new SolidColorBrush(ThemeService.ParseColor(box.Text));
-            reset.Visibility = Visibility.Visible;
-        };
-
-        reset.Click += (_, _) =>
-        {
-            ThemeService.SetCustomColor(key, null);
-
-            _themeLoading = true;
-            box.Text = ThemeService.CustomColorText(key);
-            _themeLoading = false;
-
-            swatch.Background = new SolidColorBrush(ThemeService.ParseColor(box.Text));
-            reset.Visibility = Visibility.Collapsed;
-        };
-
-        var row = new Grid();
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        Grid.SetColumn(swatch, 0);
-        Grid.SetColumn(label, 1);
-        Grid.SetColumn(box, 2);
-        Grid.SetColumn(reset, 3);
-
-        row.Children.Add(swatch);
-        row.Children.Add(label);
-        row.Children.Add(box);
-        row.Children.Add(reset);
-
-        return new Border
-        {
-            Width = 258,
-            Padding = new Thickness(8, 5, 8, 5),
-            Margin = new Thickness(0, 0, 8, 8),
-            CornerRadius = new CornerRadius(10),
-            Background = (Brush)FindResource("HoverWash"),
-            BorderBrush = (Brush)FindResource("CardBorder"),
-            BorderThickness = new Thickness(1),
-            Child = row,
-        };
-    }
-
-    private static bool IsValidHex(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return false;
-
-        var value = text.Trim();
-        if (!value.StartsWith('#')) value = "#" + value;
-
-        if (value.Length is not (7 or 9)) return false;
-
-        try
-        {
-            _ = ColorConverter.ConvertFromString(value);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
+        if (mode == AppTheme.Custom) CustomColorList.RefreshColors();
     }
 
     private void CustomBase_Checked(object sender, RoutedEventArgs e)
@@ -437,13 +308,13 @@ public partial class SettingsPage : UserControl
         ThemeCustomPanel.Visibility = Visibility.Visible;
 
         ThemeService.SetTheme(AppTheme.Custom, darkBase);
-        BuildCustomColorRows();
+        CustomColorList.RefreshColors();
     }
 
     private void ResetCustom_Click(object sender, RoutedEventArgs e)
     {
         ThemeService.ResetCustomColors();
-        BuildCustomColorRows();
+        CustomColorList.RefreshColors();
     }
 
     // ==================== 版本隔离 ====================
@@ -526,9 +397,16 @@ public partial class SettingsPage : UserControl
 
     private async Task LoadCacheInfoAsync()
     {
-        var size = await Task.Run(CacheService.GetSize);
-        CacheSizeText.Text = $"当前缓存 {CacheService.FormatSize(size)}（版本清单 + 项目图标）";
-        CachePathText.Text = string.Join("  ·  ", CacheService.Roots);
+        var operation = _cacheLoad.Begin();
+        try
+        {
+            var size = await Task.Run(() => CacheService.GetSize(operation.Token), operation.Token);
+            if (!operation.IsCurrent) return;
+            CacheSizeText.Text = $"当前缓存 {CacheService.FormatSize(size)}（版本清单 + 项目图标）";
+            CachePathText.Text = string.Join("  ·  ", CacheService.Roots);
+        }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
+        catch (Exception ex) { AppLog.Error(ex, "load cache size"); if (operation.IsCurrent) CacheSizeText.Text = "读取缓存失败：" + ex.Message; }
     }
 
     private void OpenDeveloper_Click(object sender, RoutedEventArgs e) => OpenUrl(_ownerUrl);
@@ -584,134 +462,52 @@ public partial class SettingsPage : UserControl
     // ==================== 数据 / 游戏目录 ====================
 
     /// <summary>换游戏目录：可选把现有文件一起搬过去，改完需要重启。</summary>
-    private async void ChangeGameDir_Click(object sender, RoutedEventArgs e)
-    {
-        if (!CanChangePaths()) return;
-        var picked = PickFolder("选择新的游戏目录", GamePaths.Root);
-        if (picked is null) return;
-        if (SamePath(picked, GamePaths.Root) || IsInside(picked, GamePaths.Root) || IsInside(GamePaths.Root, picked))
-        {
-            MessageDialog.Show(Window.GetWindow(this), "目录不可用",
-                "新目录不能和旧目录相同，也不能互相包含。", "知道了", null);
-            return;
-        }
-
-        var old = GamePaths.Root;
-        var counts = PathMigrator.Measure(old);
-
-        var migrate = MessageDialog.Show(Window.GetWindow(this), "更换游戏目录",
-            $"新目录：{picked}\n\n旧目录里有 {counts.Files} 个文件（{PathMigrator.FormatSize(counts.Bytes)}）。\n" +
-            "要不要一起搬过去？（不搬就留在原地，可以自己删）",
-            "一起迁移", "只换目录");
-
-        try
-        {
-            _changingPaths = true;
-            using var migration = DataOperationGate.EnterMigration();
-            if (migrate && !await MigrateAsync(old, picked)) return;
-            GamePaths.SetRoot(picked);
-            RefreshPaths();
-            Notify("游戏目录已保存，重启启动器后生效。旧目录保留，请重启确认后再清理。");
-        }
-        catch (Exception ex) { Notify("更换游戏目录失败：" + ex.Message); }
-        finally { _changingPaths = false; }
-    }
+    private async void ChangeGameDir_Click(object sender, RoutedEventArgs e) => await ChangeDirectoryAsync(DirectoryKind.Game);
 
     /// <summary>换数据目录（配置 / 缓存 / 图标 / 日志）。</summary>
-    private async void ChangeDataDir_Click(object sender, RoutedEventArgs e)
-    {
-        if (!CanChangePaths()) return;
-        var picked = PickFolder("选择新的数据目录", AppPaths.DataRoot);
-        if (picked is null) return;
-        if (SamePath(picked, AppPaths.DataRoot) || IsInside(picked, AppPaths.DataRoot) || IsInside(AppPaths.DataRoot, picked))
-        {
-            MessageDialog.Show(Window.GetWindow(this), "目录不可用",
-                "新目录不能和旧目录相同，也不能互相包含。", "知道了", null);
-            return;
-        }
-
-        var old = AppPaths.DataRoot;
-        var counts = PathMigrator.Measure(old);
-
-        var migrate = MessageDialog.Show(Window.GetWindow(this), "更换数据目录",
-            $"新目录：{picked}\n\n当前数据 {counts.Files} 个文件（{PathMigrator.FormatSize(counts.Bytes)}）。\n" +
-            "要不要一起迁移缓存、图标和日志？（账号和设置始终带到新目录，旧目录保留）",
-            "一起迁移", "只换目录");
-
-        try
-        {
-            _changingPaths = true;
-            using var migration = DataOperationGate.EnterMigration();
-            if (migrate && !await MigrateAsync(old, picked)) return;
-            // 不覆盖另一套启动器的账号配置；取消迁移也需明确检查目标冲突。
-            if (!migrate && Directory.Exists(picked) && Directory.EnumerateFileSystemEntries(picked).Any())
-                throw new IOException("只换目录时请选择空目录，避免覆盖已有配置。");
-            AppPaths.SetDataRoot(picked);
-            RefreshPaths();
-            Notify("数据目录已保存，重启启动器后生效。旧目录保留，请重启确认后再清理。");
-        }
-        catch (Exception ex) { Notify("更换数据目录失败：" + ex.Message); }
-        finally { _changingPaths = false; }
-    }
+    private async void ChangeDataDir_Click(object sender, RoutedEventArgs e) => await ChangeDirectoryAsync(DirectoryKind.Data);
 
     private bool _changingPaths;
 
-    private bool CanChangePaths()
+    private async Task ChangeDirectoryAsync(DirectoryKind kind)
     {
-        if (_changingPaths || AppPaths.PendingDataRoot is not null || GamePaths.PendingRoot is not null)
-        {
-            Notify("正在迁移或已有待生效的目录设置，请先完成操作并重启启动器。");
-            return false;
-        }
-        if (GameLauncher.ActiveProcess is not null || DownloadCenter.ActiveCount > 0)
-        {
-            Notify("请先退出游戏并等待下载/安装任务结束，再更换目录。");
-            return false;
-        }
-        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MTL_GAME_DIR")))
-        {
-            Notify("当前设置了 MTL_GAME_DIR 环境变量，请先移除该覆盖再更换目录。");
-            return false;
-        }
-        return true;
-    }
-
-    private async Task<bool> MigrateAsync(string from, string to)
-    {
-        var result = await Task.Run(() => PathMigrator.CopyDirectory(from, to));
-        if (!result.Ok)
-        {
-            MessageDialog.Show(Window.GetWindow(this), "迁移失败", result.Error ?? "未知错误", "知道了", null);
-            return false;
-        }
-
-        return true;
-    }
-
-    private static bool SamePath(string a, string b)
-    {
+        if (_changingPaths) { Notify("目录变更仍在进行，请等待完成。"); return; }
+        _changingPaths = true;
+        var view = _pathView.Begin();
+        var label = kind == DirectoryKind.Data ? "数据" : "游戏";
         try
         {
-            return Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar)
-                .Equals(Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+            _directoryChanges.EnsureAvailable();
+            var picked = PickFolder($"选择新的{label}目录", kind == DirectoryKind.Data ? AppPaths.DataRoot : GamePaths.Root);
+            if (picked is null || !view.IsCurrent) return;
+            var request = _directoryChanges.Prepare(kind, picked);
+            // 原来在 UI 线程递归统计；现在只在后台测量，切页后不再弹出确认框。
+            var counts = await _directoryChanges.MeasureAsync(request, view.Token);
+            if (!view.IsCurrent) return;
+            var hint = kind == DirectoryKind.Data
+                ? "要不要一起迁移缓存、图标和日志？（账号和设置始终带到新目录，旧目录保留）"
+                : "要不要一起搬过去？（不搬就留在原地，可以自己删）";
+            var migrate = MessageDialog.Show(Window.GetWindow(this), $"更换{label}目录",
+                $"新目录：{request.Target}\n\n当前有 {counts.Files} 个文件（{PathMigrator.FormatSize(counts.Bytes)}）。\n{hint}",
+                "一起迁移", "只换目录");
+            if (!view.IsCurrent) return;
+            // 确认后的写操作不随切页取消，避免只完成复制却没有提交路径。
+            await _directoryChanges.ApplyAsync(request, migrate);
+            if (!view.IsCurrent) return;
+            RefreshPaths();
+            Notify($"{label}目录已保存，重启启动器后生效。旧目录保留，请重启确认后再清理。");
         }
-        catch
+        catch (OperationCanceledException) when (view.Token.IsCancellationRequested) { }
+        catch (Exception ex)
         {
-            return false;
+            AppLog.Error(ex, "change settings directory");
+            if (view.IsCurrent) Notify($"更换{label}目录失败：{ex.Message}");
         }
-    }
-
-    private static bool IsInside(string path, string parent)
-    {
-        try
+        finally
         {
-            var a = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            var b = Path.GetFullPath(parent).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            return a.StartsWith(b, StringComparison.OrdinalIgnoreCase);
-        }
-        catch
-        {
-            return false;
+            _changingPaths = false;
+            // 写任务可能跨越卸载/重新加载；仅刷新当前全局状态，不发布旧提示。
+            if (IsLoaded) RefreshPaths();
         }
     }
 
@@ -769,6 +565,8 @@ public partial class SettingsPage : UserControl
 
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
     {
+        if (!CheckUpdateButton.IsEnabled) return;
+        var view = _updateView.Begin();
         var owner = Window.GetWindow(this);
         DownloadTask? updateTask = null;
         CheckUpdateButton.IsEnabled = false;
@@ -776,7 +574,8 @@ public partial class SettingsPage : UserControl
 
         try
         {
-            var info = await UpdateService.CheckAsync();
+            var info = await UpdateService.CheckAsync(view.Token);
+            if (!view.IsCurrent) return;
 
             if (!info.Available)
             {
@@ -793,32 +592,32 @@ public partial class SettingsPage : UserControl
             var confirmed = MessageDialog.Show(owner, "发现新版本", message,
                 "下载并安装", "稍后");
 
-            if (!confirmed) return;
+            if (!confirmed || !view.IsCurrent) return;
 
             var task = DownloadCenter.Begin($"下载更新 {info.LatestVersion}");
             updateTask = task;
             var progress = new Progress<InstallProgress>(p =>
             {
-                UpdateStatus.Text = $"{p.Message} {p.Percent:0}%";
+                if (view.IsCurrent && task.State == DownloadTaskState.Running) UpdateStatus.Text = $"{p.Message} {p.Percent:0}%";
                 DownloadCenter.Report(task, p.Message, p.Percent);
             });
 
             var setup = await UpdateService.DownloadAsync(info, progress, task.Token);
 
             DownloadCenter.Complete(task, "更新已下载，正在启动安装程序");
-            UpdateStatus.Text = "正在启动安装程序…";
+            if (view.IsCurrent) UpdateStatus.Text = "正在启动安装程序…";
 
             UpdateService.InstallAndExit(setup);
         }
         catch (OperationCanceledException)
         {
             if (updateTask is not null) DownloadCenter.Cancelled(updateTask, "已取消更新");
-            UpdateStatus.Text = "已取消更新";
+            if (view.IsCurrent) UpdateStatus.Text = "已取消更新";
         }
         catch (Exception ex)
         {
             if (updateTask is not null) DownloadCenter.Fail(updateTask, "更新失败，未启动安装程序");
-            UpdateStatus.Text = ex.Message;
+            if (view.IsCurrent) UpdateStatus.Text = ex.Message;
             AppLog.Error(ex, "auto update");
         }
         finally
@@ -829,37 +628,49 @@ public partial class SettingsPage : UserControl
 
     private async void ClearCache_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button || !button.IsEnabled) return;
+        if (_clearingCache || sender is not Button button || !button.IsEnabled) return;
+        var view = _cacheLoad.Begin();
+        _clearingCache = true;
         button.IsEnabled = false;
         try
         {
             var (files, freed) = await Task.Run(CacheService.Clear);
-            await LoadCacheInfoAsync();
+            if (!view.IsCurrent) return;
             CacheSizeText.Text = files == 0
                 ? "缓存已经是空的。"
                 : $"已清理 {files} 个文件，释放 {CacheService.FormatSize(freed)}。";
         }
-        catch (Exception ex) { AppLog.Error(ex, "clear cache"); Notify("清理缓存失败：" + ex.Message); }
-        finally { button.IsEnabled = true; }
+        catch (Exception ex) { AppLog.Error(ex, "clear cache"); if (view.IsCurrent) Notify("清理缓存失败：" + ex.Message); }
+        finally
+        {
+            _clearingCache = false;
+            button.IsEnabled = true;
+            if (!view.IsCurrent && IsLoaded) await LoadCacheInfoAsync();
+        }
     }
 
     private async Task LoadJavaAsync()
     {
+        var operation = _javaLoad.Begin();
+        _javaReady = false;
         JavaStatus.Text = "正在检测本机 Java…";
         JavaList.ItemsSource = null;
 
         IReadOnlyList<JavaRuntime> runtimes;
         try
         {
-            runtimes = await JavaDetector.DetectAsync();
+            runtimes = await Task.Run(() => JavaDetector.DetectAsync(operation.Token), operation.Token);
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             AppLog.Error(ex, "detect java");
-            JavaStatus.Text = $"检测失败：{ex.Message}";
+            if (operation.IsCurrent) JavaStatus.Text = $"检测失败：{ex.Message}";
             return;
         }
 
+        if (!operation.IsCurrent) return;
+        _javaReady = true;
         JavaList.ItemsSource = runtimes;
         JavaStatus.Text = runtimes.Count == 0
             ? "没有检测到 Java。请安装 JDK（推荐 21 或 25），或稍后手动指定路径。"

@@ -4,8 +4,7 @@ using System.Security.Cryptography;
 namespace MutsumiLauncher.Services;
 
 /// <summary>
-/// 目录迁移：把数据从一个位置搬到另一个位置（先复制、校验，再删旧）。
-/// 迁移失败时保留旧目录，绝不在没验证之前删东西。
+/// 目录迁移：复制并校验，保留旧目录。清理旧版目录由显式调用方另行决定。
 /// </summary>
 public static class PathMigrator
 {
@@ -227,17 +226,25 @@ public static class PathMigrator
     }
 
     /// <summary>迁移前估算体积，界面用来提示。</summary>
-    public static (int Files, long Bytes) Measure(string source)
+    public static (int Files, long Bytes) Measure(string source, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             if (!Directory.Exists(source)) return (0, 0);
 
             var directories = new List<string>();
             var files = new List<string>();
-            Scan(source, "", directories, files, CancellationToken.None);
-            return (files.Count, files.Sum(file => new FileInfo(Path.Combine(source, file)).Length));
+            Scan(source, "", directories, files, cancellationToken);
+            long bytes = 0;
+            foreach (var file in files)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                bytes += new FileInfo(Path.Combine(source, file)).Length;
+            }
+            return (files.Count, bytes);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch
         {
             return (0, 0);

@@ -55,6 +55,7 @@ try
     UiInfrastructureTests.Run(root, Check, memoryOnly);
     ModDiscoveryTests.Run(Check);
     ModOperationTests.Run(root, Check, memoryOnly);
+    SettingsWorkflowTests.Run(root, Check, memoryOnly);
     ResourceWorkflowTests.Run(Check);
     Check("合法中文相对路径", () => Assert(SafePaths.ResolveFile(root, "mods/中文.jar").StartsWith(root)));
     foreach (var path in new[] { "../escape", "mods/../../escape", @"mods\..\escape", "C:/escape", @"C:escape", @"\\server\share\file", "/absolute", "mods/file:stream", "mods/CON.jar", "mods/CON .jar", "mods/LPT1.txt", "mods/a.", "mods/a ", "mods//a", "mods/./a", "mods/COM¹.txt", ".", "..", "" })
