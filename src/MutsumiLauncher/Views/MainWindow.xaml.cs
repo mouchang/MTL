@@ -27,10 +27,12 @@ public partial class MainWindow : Window
         _downloadRefresh = new Controls.UiRefreshQueue(Dispatcher, UpdateDownloadFloater);
         DownloadCenter.Changed += _downloadRefresh.Request;
         ResourceInstallation.InstanceInstalled += OnResourceInstanceInstalled;
+        VersionInstallation.InstanceInstalled += OnResourceInstanceInstalled;
         Closed += (_, _) =>
         {
             DownloadCenter.Changed -= _downloadRefresh.Request;
             ResourceInstallation.InstanceInstalled -= OnResourceInstanceInstalled;
+            VersionInstallation.InstanceInstalled -= OnResourceInstanceInstalled;
             _downloadRefresh.Dispose();
             _toastTimer.Stop();
         };
