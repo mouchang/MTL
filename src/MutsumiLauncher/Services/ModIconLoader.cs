@@ -134,7 +134,7 @@ public static class ModIconLoader
 
         if (pending.Count == 0) return result;
 
-        // 1. 算指纹（读整个文件，限并发）
+        // 1. 流式计算标准指纹，限并发且读取期间可取消。
         var fingerprints = new Dictionary<uint, string>();
         await Parallel.ForEachAsync(pending, new ParallelOptions
         {
@@ -144,7 +144,7 @@ public static class ModIconLoader
         {
             try
             {
-                var fingerprint = await Task.Run(() => CurseForgeFingerprint.OfFile(item.JarPath),
+                var fingerprint = await Task.Run(() => CurseForgeClient.ComputeFingerprint(item.JarPath, token),
                     token);
 
                 if (fingerprint == 0) return;
@@ -173,6 +173,7 @@ public static class ModIconLoader
                 var local = await IconCache.EnsureAsync(url, key, cancellationToken);
                 if (local is not null) result[key] = local;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 AppLog.Error(ex, "cache curseforge icon");

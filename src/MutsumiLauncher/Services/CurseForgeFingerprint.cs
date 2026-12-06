@@ -1,78 +1,45 @@
+using System.Buffers.Binary;
 using System.IO;
 
 namespace MutsumiLauncher.Services;
 
-/// <summary>
-/// CurseForge 文件指纹：先去掉空白字节（0x9 / 0xA / 0xB / 0xC / 0xD / 0x20），
-/// 再对剩下的字节做 murmur2（seed = 1），算法参考 PCL-CE 的实现。
-/// </summary>
 public static class CurseForgeFingerprint
 {
-    private const uint M = 0x5bd1e995;
-    private const int R = 24;
-
     public static uint OfFile(string path)
     {
-        try
-        {
-            var raw = File.ReadAllBytes(path);
-            var filtered = new byte[raw.Length];
-            var count = 0;
-
-            foreach (var b in raw)
-            {
-                if (b is 0x9 or 0xA or 0xB or 0xC or 0xD or 0x20) continue;
-                filtered[count++] = b;
-            }
-
-            return Murmur2(filtered, count);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "fingerprint " + Path.GetFileName(path));
-            return 0;
-        }
+        try { return Compute(path, default); }
+        catch (Exception ex) { AppLog.Error(ex, "fingerprint " + Path.GetFileName(path)); return 0; }
     }
-
-    private static uint Murmur2(byte[] data, int length)
+    internal static uint Compute(string path, CancellationToken token)
     {
-        var hash = 1u ^ (uint)length;
-        var i = 0;
-        var remaining = length;
-
-        while (remaining >= 4)
+        token.ThrowIfCancellationRequested();
+        using var stream = File.OpenRead(path);
+        var buffer = new byte[81920]; uint length = 0; int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
         {
-            var k = (uint)(data[i] | (data[i + 1] << 8) | (data[i + 2] << 16) | (data[i + 3] << 24));
-
-            k *= M;
-            k ^= k >> R;
-            k *= M;
-
-            hash *= M;
-            hash ^= k;
-
-            i += 4;
-            remaining -= 4;
+            token.ThrowIfCancellationRequested();
+            for (var i = 0; i < read; i++) if (!Whitespace(buffer[i])) length++;
         }
-
-        switch (remaining)
+        stream.Position = 0;
+        const uint m = 0x5bd1e995; var h = 1u ^ length; var block = new byte[4]; var filled = 0;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
         {
-            case 3:
-                hash ^= (uint)data[i + 2] << 16;
-                goto case 2;
-            case 2:
-                hash ^= (uint)data[i + 1] << 8;
-                goto case 1;
-            case 1:
-                hash ^= data[i];
-                hash *= M;
-                break;
+            token.ThrowIfCancellationRequested();
+            for (var i = 0; i < read; i++)
+            {
+                var value = buffer[i]; if (Whitespace(value)) continue;
+                block[filled++] = value; if (filled < 4) continue;
+                var k = BinaryPrimitives.ReadUInt32LittleEndian(block); k *= m; k ^= k >> 24; k *= m;
+                h *= m; h ^= k; filled = 0;
+            }
         }
-
-        hash ^= hash >> 13;
-        hash *= M;
-        hash ^= hash >> 15;
-
-        return hash;
+        if (filled > 0)
+        {
+            uint tail = 0; for (var i = 0; i < filled; i++) tail |= (uint)block[i] << (8 * i);
+            h ^= tail; h *= m;
+        }
+        h ^= h >> 13; h *= m; h ^= h >> 15;
+        token.ThrowIfCancellationRequested(); return h;
     }
+    private static bool Whitespace(byte value) => value is 0x09 or 0x0A or 0x0D or 0x20;
 }
