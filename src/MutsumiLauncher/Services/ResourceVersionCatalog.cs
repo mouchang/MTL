@@ -15,7 +15,7 @@ internal sealed class ResourceVersionCatalog
     internal ResourceVersionCatalog(IEnumerable<ModrinthVersion> versions, string projectType)
     {
         ProjectType = projectType;
-        var snapshot = versions.Select(Copy).ToArray();
+        var snapshot = versions.Select(ResourceModels.Copy).ToArray();
         var declared = snapshot.SelectMany(version => Normalize(version.Loaders)).Distinct().ToArray();
         // 保留既有兜底口径：无加载器声明的版本沿用首次出现的加载器，不受按钮排序影响。
         var inferred = declared.FirstOrDefault();
@@ -46,20 +46,4 @@ internal sealed class ResourceVersionCatalog
     private static IEnumerable<string> Normalize(IEnumerable<string> loaders)
         => loaders.Select(loader => loader.Trim().ToLowerInvariant()).Where(loader => loader.Length > 0 && loader != "quilt").Distinct();
 
-    private static ModrinthVersion Copy(ModrinthVersion version) => new()
-    {
-        Id = version.Id, Name = version.Name, VersionNumber = version.VersionNumber, ProjectId = version.ProjectId,
-        GameVersions = [.. version.GameVersions], Loaders = [.. version.Loaders], VersionType = version.VersionType,
-        DatePublished = version.DatePublished, Downloads = version.Downloads,
-        Files = version.Files.Select(file => new ModrinthFile
-        {
-            Url = file.Url, Filename = file.Filename, Primary = file.Primary, Size = file.Size,
-            Hashes = file.Hashes is null ? null : new() { Sha1 = file.Hashes.Sha1, Sha512 = file.Hashes.Sha512 },
-        }).ToList(),
-        Dependencies = version.Dependencies.Select(dependency => new ModrinthDependency
-        {
-            ProjectId = dependency.ProjectId, VersionId = dependency.VersionId,
-            FileName = dependency.FileName, DependencyType = dependency.DependencyType,
-        }).ToList(),
-    };
 }

@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.IO;
-using System.Text.Json;
 
 namespace MutsumiLauncher.Services;
 
@@ -57,9 +56,8 @@ public static class ResourceService
     private static readonly ModrinthClient Modrinth = new();
     private static readonly CurseForgeClient CurseForge = new();
 
-    private static readonly ConcurrentDictionary<string, ModrinthProject> ProjectCache = new();
-    private static readonly ConcurrentDictionary<string, IReadOnlyList<ModrinthVersion>> VersionCache = new();
-    private static readonly ConcurrentDictionary<string, IReadOnlyList<string>> CategoryCache = new();
+    private static readonly ResourceCatalog Catalog = new(new ResourceCatalogBackend(Modrinth, CurseForge),
+        new ResourceDiskCache(() => Path.Combine(AppPaths.CacheDir, "api")));
     private static readonly ConcurrentDictionary<string, AggregateBucket> AggregateCache = new();
 
     public static async Task<ResourceSearchPage> SearchAsync(ResourcePlatform? platform,
@@ -413,17 +411,7 @@ public static class ResourceService
     }
 
     private static ResourceHit ToHit(CurseForgeMod mod, string projectType)
-        => new(new ModrinthHit
-        {
-            ProjectId = mod.Id.ToString(),
-            Slug = mod.Slug,
-            Title = mod.Name,
-            Description = mod.Summary,
-            Author = mod.Author,
-            Downloads = mod.Downloads,
-            IconUrl = mod.IconUrl,
-            ProjectType = projectType,
-        }, ResourcePlatform.CurseForge, mod.Updated);
+        => ResourceModels.Hit(mod, projectType);
 
     private static int SortFieldOf(ResourceSort sort)
         => sort == ResourceSort.Updated ? 3 : sort == ResourceSort.Relevance ? 1 : 6;
@@ -489,238 +477,37 @@ public static class ResourceService
         => groups.Skip(page * pageSize).Take(pageSize).SelectMany(group => group).ToList();
 
     /// <summary>当前项目类型的全部分类标签（Modrinth 提供，CurseForge 也用同一套）。</summary>
-    public static async Task<IReadOnlyList<string>> GetCategoriesAsync(string projectType,
+    public static Task<IReadOnlyList<string>> GetCategoriesAsync(string projectType,
         CancellationToken cancellationToken = default)
-    {
-        var key = $"categories:{projectType}";
-        if (CategoryCache.TryGetValue(key, out var cached)) return cached;
-
-        var all = await Modrinth.GetCategoriesAsync(cancellationToken);
-
-        var list = all
-            .Where(item => item.ProjectType.Equals(projectType, StringComparison.OrdinalIgnoreCase))
-            .Select(item => item.Name)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        CategoryCache[key] = list;
-        return list;
-    }
+        => Catalog.GetCategoriesAsync(projectType, cancellationToken);
 
     /// <summary>
     /// 批量取项目：先查缓存，剩下的用一次批量请求补齐。
     /// 前置面板一屏可能有好几个项目，逐个查要好几秒，批量只走一次网络。
     /// </summary>
-    public static async Task<IReadOnlyDictionary<string, ModrinthProject>> GetProjectsAsync(
+    public static Task<IReadOnlyDictionary<string, ModrinthProject>> GetProjectsAsync(
         ResourcePlatform platform, IReadOnlyCollection<string> projectIds,
         string projectType = "mod", CancellationToken cancellationToken = default)
-    {
-        var result = new Dictionary<string, ModrinthProject>(StringComparer.OrdinalIgnoreCase);
-        var missing = new List<string>();
-
-        foreach (var id in projectIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct())
-        {
-            var key = $"{platform}:{id}";
-
-            if (ProjectCache.TryGetValue(key, out var cached))
-            {
-                result[id] = cached;
-                continue;
-            }
-
-            // 之前打开过这个项目的详情页：磁盘里就有缓存，直接读，不用等网络
-            if (TryLoadDisk($"project-{platform}-{id}", out ModrinthProject? diskProject)
-                && diskProject is not null)
-            {
-                ProjectCache[key] = diskProject;
-                result[id] = diskProject;
-                continue;
-            }
-
-            missing.Add(id);
-        }
-
-        if (missing.Count == 0) return result;
-
-        try
-        {
-            if (platform == ResourcePlatform.Modrinth)
-            {
-                foreach (var project in await Modrinth.GetProjectsAsync(missing, cancellationToken))
-                {
-                    var key = $"{platform}:{project.Id}";
-                    ProjectCache[key] = project;
-                    result[project.Id] = project;
-                    SaveDisk($"project-{platform}-{project.Id}", project);
-                }
-            }
-            else
-            {
-                var ids = missing.Select(id => int.TryParse(id, out var number) ? number : 0)
-                    .Where(number => number > 0)
-                    .ToList();
-
-                foreach (var mod in await CurseForge.GetModsAsync(ids, cancellationToken))
-                {
-                    var project = new ModrinthProject
-                    {
-                        Id = mod.Id.ToString(),
-                        Slug = mod.Id.ToString(),
-                        Title = mod.Name,
-                        Description = mod.Summary,
-                        IconUrl = mod.IconUrl,
-                        Downloads = mod.Downloads,
-                        ProjectType = projectType,
-                    };
-
-                    var key = $"{platform}:{project.Id}";
-                    ProjectCache[key] = project;
-                    result[project.Id] = project;
-                    SaveDisk($"project-{platform}-{project.Id}", project);
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "batch project fetch");
-        }
-
-        return result;
-    }
+        => Catalog.GetProjectsAsync(platform, projectIds, projectType, cancellationToken);
 
     /// <summary>内存里已经有的项目详情（详情页据此秒开，不显示加载遮罩）。</summary>
     public static ModrinthProject? PeekProject(ResourcePlatform platform, string projectId)
-        => ProjectCache.TryGetValue($"{platform}:{projectId}", out var cached) ? cached : null;
+        => PeekProject(platform, projectId, "mod");
+
+    public static ModrinthProject? PeekProject(ResourcePlatform platform, string projectId, string projectType)
+        => Catalog.PeekProject(new(platform, projectId, projectType));
 
     /// <summary>内存里已经有的版本列表。</summary>
     public static IReadOnlyList<ModrinthVersion>? PeekVersions(ResourcePlatform platform, string projectId)
-        => VersionCache.TryGetValue($"{platform}:{projectId}", out var cached) ? cached : null;
+        => Catalog.PeekVersions(platform, projectId);
 
-    public static async Task<ModrinthProject?> GetProjectAsync(ResourcePlatform platform, string projectId,
+    public static Task<ModrinthProject?> GetProjectAsync(ResourcePlatform platform, string projectId,
         string projectType = "mod", CancellationToken cancellationToken = default)
-    {
-        var key = $"{platform}:{projectId}";
-        if (ProjectCache.TryGetValue(key, out var cached)) return cached;
+        => Catalog.GetProjectAsync(new(platform, projectId, projectType), cancellationToken);
 
-        if (TryLoadDisk($"project-{platform}-{projectId}", out ModrinthProject? diskProject))
-        {
-            ProjectCache[key] = diskProject!;
-            return diskProject;
-        }
-
-        ModrinthProject? project;
-
-        if (platform == ResourcePlatform.CurseForge)
-        {
-            if (!int.TryParse(projectId, out var modId)) return null;
-
-            var detail = await CurseForge.GetModAsync(modId, cancellationToken);
-            if (detail is null) return null;
-
-            project = new ModrinthProject
-            {
-                Id = detail.Id.ToString(),
-                Slug = detail.WebsiteUrl.Split('/').LastOrDefault() ?? detail.Id.ToString(),
-                Title = detail.Name,
-                Description = detail.Summary,
-                Downloads = detail.Downloads,
-                IconUrl = detail.IconUrl,
-                Updated = detail.Updated,
-                ProjectType = projectType,
-                SourceUrl = detail.WebsiteUrl,
-            };
-        }
-        else
-        {
-            project = await Modrinth.GetProjectAsync(projectId, cancellationToken);
-        }
-
-        if (project is not null)
-        {
-            ProjectCache[key] = project;
-            SaveDisk($"project-{platform}-{projectId}", project);
-        }
-
-        return project;
-    }
-
-    public static async Task<IReadOnlyList<ModrinthVersion>> GetVersionsAsync(ResourcePlatform platform,
+    public static Task<IReadOnlyList<ModrinthVersion>> GetVersionsAsync(ResourcePlatform platform,
         string projectId, CancellationToken cancellationToken = default)
-    {
-        var key = $"{platform}:{projectId}";
-
-        // 空列表不进缓存：之前一次请求失败把 [] 写进了磁盘缓存，
-        // 结果这个项目的版本页永远是「0 个版本」，只能手动删缓存才能恢复。
-        if (VersionCache.TryGetValue(key, out var cached) && cached.Count > 0) return cached;
-
-        if (TryLoadDisk($"versions-{platform}-{projectId}", out List<ModrinthVersion>? diskVersions)
-            && diskVersions is { Count: > 0 })
-        {
-            VersionCache[key] = diskVersions;
-            return diskVersions;
-        }
-
-        IReadOnlyList<ModrinthVersion> versions;
-
-        if (platform == ResourcePlatform.CurseForge)
-        {
-            if (!int.TryParse(projectId, out var modId)) return [];
-
-            var files = await CurseForge.GetFilesAsync(modId, null, null, cancellationToken);
-
-            if (files.Count == 0)
-                AppLog.Info($"curseforge versions: mod {modId} 没有取到文件列表");
-            versions = files.Select(file => new ModrinthVersion
-            {
-                Id = file.Id.ToString(),
-                Name = file.DisplayName,
-                VersionNumber = file.DisplayName,
-                GameVersions = file.GameVersions.ToList(),
-                Loaders = file.Loaders.ToList(),
-                VersionType = file.ReleaseType,
-                DatePublished = file.FileDate,
-                Files =
-                [
-                    new ModrinthFile
-                    {
-                        Url = file.DownloadUrl,
-                        Filename = file.FileName,
-                        Primary = true,
-                        Size = file.Length,
-                        Hashes = new ModrinthHashes { Sha1 = file.Sha1 },
-                    },
-                ],
-                Dependencies = file.Dependencies
-                    .Where(dependency => dependency.RelationType is 2 or 3)
-                    .Select(dependency => new ModrinthDependency
-                    {
-                        ProjectId = dependency.ModId.ToString(),
-                        DependencyType = dependency.RelationType == 3 ? "required" : "optional",
-                    })
-                    .DistinctBy(dependency => dependency.ProjectId)
-                    .ToList(),
-            }).ToList();
-        }
-        else
-        {
-            versions = await Modrinth.GetVersionsAsync(projectId, cancellationToken);
-        }
-
-        if (versions.Count == 0)
-        {
-            AppLog.Info($"resource versions: {platform} {projectId} 返回空列表（不缓存）");
-            return versions;
-        }
-
-        VersionCache[key] = versions;
-        SaveDisk($"versions-{platform}-{projectId}", versions);
-        return versions;
-    }
+        => Catalog.GetVersionsAsync(platform, projectId, cancellationToken);
 
     public static async Task<string> DownloadAsync(ModrinthFile file, string targetDirectory,
         IProgress<DownloadProgress>? progress = null, CancellationToken cancellationToken = default)
@@ -897,46 +684,6 @@ public static class ResourceService
         ResourceSort.Relevance => "relevance",
         _ => "downloads",
     };
-
-    private static string DiskPath(string key)
-    {
-        var safe = string.Concat(key.Where(character => char.IsLetterOrDigit(character)
-                                                        || character is '-' or '_'));
-        return Path.Combine(AppPaths.CacheDir, "api", safe + ".json");
-    }
-
-    private static bool TryLoadDisk<T>(string key, out T? value)
-    {
-        value = default;
-
-        try
-        {
-            var path = DiskPath(key);
-            if (!File.Exists(path)) return false;
-            if (DateTime.Now - File.GetLastWriteTime(path) > TimeSpan.FromHours(6)) return false;
-
-            value = JsonSerializer.Deserialize<T>(File.ReadAllText(path));
-            return value is not null;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static void SaveDisk<T>(string key, T value)
-    {
-        try
-        {
-            var path = DiskPath(key);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(value));
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "save resource cache");
-        }
-    }
 
     private static int ClassIdOf(string projectType) => projectType switch
     {

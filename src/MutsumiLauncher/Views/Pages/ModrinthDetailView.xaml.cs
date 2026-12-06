@@ -98,7 +98,7 @@ public partial class ModrinthDetailView : UserControl
 
         // 这次打开之前已经拿过数据：先把缓存渲染出来，用户看不到转圈，
         // 网络请求在后台继续跑，回来后再纠偏。
-        var cachedProject = ResourceService.PeekProject(item.Platform, item.ProjectId);
+        var cachedProject = ResourceService.PeekProject(item.Platform, item.ProjectId, item.Hit.ProjectType);
         var cachedVersions = ResourceService.PeekVersions(item.Platform, item.ProjectId);
         var instant = cachedVersions is { Count: > 0 };
 
