@@ -11,6 +11,9 @@ namespace MutsumiLauncher.Views.Pages;
 public partial class CommunitySearchView : UserControl
 {
     private readonly ModrinthClient _client = new();
+    private readonly Func<ResourceSearchRequest, int, int, CancellationToken, Task<ResourceSearchPage>> _loadSearch;
+    private readonly Func<string, CancellationToken, Task<IReadOnlyList<string>>> _loadCategories;
+    private readonly Func<CancellationToken, Task<IReadOnlyList<ModrinthGameVersion>>> _loadVersions;
 
     private const int PageSize = 20;
 
@@ -41,8 +44,15 @@ public partial class CommunitySearchView : UserControl
     /// <summary>点击结果行时请求上层打开详情页。</summary>
     public event Action<ModrinthItem, string?>? DetailRequested;
 
-    public CommunitySearchView()
+    public CommunitySearchView() : this(null) { }
+
+    internal CommunitySearchView(Func<ResourceSearchRequest, int, int, CancellationToken, Task<ResourceSearchPage>>? search,
+        Func<string, CancellationToken, Task<IReadOnlyList<string>>>? categories = null,
+        Func<CancellationToken, Task<IReadOnlyList<ModrinthGameVersion>>>? versions = null)
     {
+        _loadSearch = search ?? ((request, page, size, token) => request.LoadAsync(page, size, token));
+        _loadCategories = categories ?? ResourceService.GetCategoriesAsync;
+        _loadVersions = versions ?? _client.GetGameVersionTagsAsync;
         InitializeComponent();
         Unloaded += (_, _) =>
         {
@@ -115,7 +125,7 @@ public partial class CommunitySearchView : UserControl
         var projectType = _projectType;
         try
         {
-            var categories = await ResourceService.GetCategoriesAsync(projectType, operation.Token);
+            var categories = await _loadCategories(projectType, operation.Token);
             if (!operation.IsCurrent) return;
 
             var loaded = TypeCombo.SelectedItem as ComboBoxItem;
@@ -271,7 +281,7 @@ public partial class CommunitySearchView : UserControl
         {
             try
             {
-                await request.LoadAsync(nextPage, PageSize, operation.Token);
+                await _loadSearch(request, nextPage, PageSize, operation.Token);
             }
             catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
             catch (Exception ex)
@@ -321,7 +331,7 @@ public partial class CommunitySearchView : UserControl
 
         try
         {
-            var result = await request.LoadAsync(_page, PageSize, operation.Token);
+            var result = await _loadSearch(request, _page, PageSize, operation.Token);
 
             // 翻页点得太快时，前一次（更慢的）请求可能后返回 —— 别让它覆盖当前页
             if (!operation.IsCurrent) return;
@@ -482,7 +492,7 @@ public partial class CommunitySearchView : UserControl
         var operation = _versions.Begin();
         try
         {
-            var tags = await _client.GetGameVersionTagsAsync(operation.Token);
+            var tags = await _loadVersions(operation.Token);
             if (!operation.IsCurrent) return;
             if (tags.Count == 0) return;
 

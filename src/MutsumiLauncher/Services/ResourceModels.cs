@@ -3,6 +3,13 @@ namespace MutsumiLauncher.Services;
 /// <summary>跨平台模型转换及深拷贝边界；缓存不向页面或安装流程暴露共享可变对象。</summary>
 internal static class ResourceModels
 {
+    internal static ResourceHit Copy(ResourceHit hit) => new(new()
+    {
+        ProjectId = hit.Hit.ProjectId, Slug = hit.Hit.Slug, Title = hit.Hit.Title, Description = hit.Hit.Description,
+        Author = hit.Hit.Author, Downloads = hit.Hit.Downloads, IconUrl = hit.Hit.IconUrl, Categories = [.. hit.Hit.Categories],
+        ProjectType = hit.Hit.ProjectType, DateModified = hit.Hit.DateModified,
+    }, hit.Platform, hit.Updated);
+
     internal static ModrinthProject Copy(ModrinthProject project) => new()
     {
         Id = project.Id, Slug = project.Slug, Title = project.Title, Description = project.Description, Body = project.Body,
