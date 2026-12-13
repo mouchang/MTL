@@ -1,8 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace MutsumiLauncher.Services;
@@ -96,6 +93,7 @@ public sealed class GameLauncher
     public async Task<LaunchResult> LaunchAsync(string id, LaunchOptions options,
         IProgress<LaunchProgress>? progress = null, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         LogRedactor.Register(options.AccessToken);
         using var operation = DataOperationGate.EnterOperation();
         var versionDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, id);
@@ -109,13 +107,21 @@ public sealed class GameLauncher
         var jsonPath = Path.Combine(versionDir, $"{id}.json");
         if (!File.Exists(jsonPath)) return new LaunchResult(false, $"版本 {id} 还没有安装", null);
 
-        var detail = JsonSerializer.Deserialize<VersionDetail>(await File.ReadAllTextAsync(jsonPath, cancellationToken))
-                     ?? throw new InvalidOperationException("版本 JSON 解析失败");
-
-        if (!string.IsNullOrWhiteSpace(detail.InheritsFrom))
-            detail = MergeInherited(detail, detail.InheritsFrom);
+        var resolved = await new LaunchProfileResolver(async (version, token) =>
+        {
+            var path = SafePaths.ResolveFile(ManifestPaths.VersionDirectory(GamePaths.VersionsDir, version), version + ".json");
+            var profile = JsonSerializer.Deserialize<VersionDetail>(await File.ReadAllTextAsync(path, token))
+                ?? throw new InvalidDataException("版本 JSON 解析失败。");
+            return profile;
+        }, profile =>
+        {
+            ManifestPaths.ValidateVersion(profile, GamePaths.LibrariesDir, GamePaths.AssetsDir);
+            LaunchDependencies.Plan(profile);
+        }).ResolveAsync(id, cancellationToken);
+        var detail = resolved.Detail;
 
         ManifestPaths.ValidateVersion(detail, GamePaths.LibrariesDir, GamePaths.AssetsDir);
+        LaunchDependencies.Plan(detail); // 在资源下载、联接修复等写任务之前完成全部依赖声明预检。
 
         // 引用实例：先修一遍 mods / saves 等目录联接（之前建残或外部目录后加的都能补上）
         var isReference = ExternalSourceService.GetReference(id) is not null;
@@ -134,31 +140,14 @@ public sealed class GameLauncher
             await AssetInstaller.EnsureAsync(assetIndex, assetProgress, cancellationToken);
         }
 
-        progress?.Report(new LaunchProgress(15, "解压 natives…"));
-        var nativesDir = Path.Combine(versionDir, "natives");
-        Directory.CreateDirectory(nativesDir);
-        foreach (var artifact in AllowedLibraries(detail).SelectMany(NativeClassifiers))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var path = ExternalSourceService.ResolveLibrary(id, artifact.Path!)
-                       ?? SafePaths.ResolveFile(GamePaths.LibrariesDir, artifact.Path!);
-
-            if (File.Exists(path)) ExtractNatives(path, nativesDir, cancellationToken);
-        }
-
         var jarPath = ExternalSourceService.ResolveClientJar(id, versionDir, detail.InheritsFrom)
+                      ?? resolved.Ancestors.Select(parent => ExternalSourceService.ResolveClientJar(id, versionDir, parent)).FirstOrDefault(path => path is not null)
                       ?? Path.Combine(versionDir, $"{id}.jar");
-
-        var classpath = BuildClasspath(detail, jarPath, id, out var missing);
-
-        // 缺库先尝试自动补齐（参考 PCL-CE：启动前拉齐依赖，不让用户去重装版本）
-        if (missing.Count > 0)
-        {
-            progress?.Report(new LaunchProgress(12, $"补齐 {missing.Count} 个缺失文件…"));
-            await EnsureLibrariesAsync(detail, missing, progress, cancellationToken);
-
-            classpath = BuildClasspath(detail, jarPath, id, out missing);
-        }
+        string ResolveLibrary(string path) => ExternalSourceService.ResolveLibrary(id, path) ?? SafePaths.ResolveFile(GamePaths.LibrariesDir, path);
+        var dependencies = new LaunchDependencies(GamePaths.LibrariesDir, ResolveLibrary, DownloadDependencyAsync);
+        var missing = (await Task.Run(() => dependencies.EnsureAsync(detail, progress, cancellationToken), cancellationToken)).ToList();
+        var classpath = BuildClasspathCore(detail, jarPath, ResolveLibrary, File.Exists, out var missingClasspath);
+        missing = missing.Concat(missingClasspath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         if (!File.Exists(jarPath)) missing.Insert(0, jarPath);
 
@@ -172,6 +161,11 @@ public sealed class GameLauncher
                     : $"缺少 {missing.Count} 个依赖文件（如 {names}），请到下载页重新安装该版本以补全文件。",
                 null);
         }
+
+        progress?.Report(new LaunchProgress(17, "解压 natives…"));
+        var nativesDir = Path.Combine(versionDir, "natives");
+        await Task.Run(() => LaunchNatives.Extract(LaunchDependencies.Plan(detail).Where(file => file.Native)
+            .Select(file => ResolveLibrary(file.Path)).ToArray(), nativesDir, cancellationToken), cancellationToken);
 
         // 引用实例必须用影子目录当游戏目录，否则 mods 联接不生效
         var gameDir = options.VersionIsolation || isReference ? versionDir : GamePaths.Root;
@@ -211,9 +205,9 @@ public sealed class GameLauncher
             InstanceService.GetInfo(id).GameVersion);
         if (java is null) return new LaunchResult(false, "没有可用的 Java，请先安装或指定 Java 路径。", null);
 
-        var arguments = BuildArguments(detail, id, gameDir, nativesDir, classpath, assetsDir,
+        var arguments = LaunchArguments.Build(detail, id, gameDir, nativesDir, classpath, assetsDir,
             options.PlayerName, options.Uuid, options.AccessToken, options.IsMicrosoft, options.Xuid,
-            options.MemoryMb);
+            options.MemoryMb, GamePaths.LibrariesDir);
 
         var logDir = Path.Combine(GamePaths.Root, "logs");
         Directory.CreateDirectory(logDir);
@@ -253,76 +247,15 @@ public sealed class GameLauncher
         public void Dispose() { try { _instance.Dispose(); } finally { _operation.Dispose(); } }
     }
 
-    /// <summary>
-    /// 把缺失的库补下来：优先走 BMCLAPI 的 maven 镜像，失败再回官方地址。
-    /// 1.12.2 的 jinput 这类老依赖经常在 Forge 安装器里被跳过，启动前补齐比让用户重装友好得多。
-    /// </summary>
-    private static async Task EnsureLibrariesAsync(VersionDetail detail, IReadOnlyList<string> missing,
-        IProgress<LaunchProgress>? progress, CancellationToken cancellationToken)
+    private static async Task DownloadDependencyAsync(LaunchDependency file, string target, CancellationToken token)
     {
-        var byPath = new Dictionary<string, Library>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var library in AllowedLibraries(detail))
-        {
-            if (library.Downloads?.Classifiers is { Count: > 0 }) continue;
-
-            var path = library.Downloads?.Artifact?.Path
-                       ?? (library.Name is { Length: > 0 } name ? MavenPathFromName(name) : null);
-
-            if (string.IsNullOrWhiteSpace(path)) continue;
-
-            byPath[path] = library;
-        }
-
-        var done = 0;
-
-        foreach (var relative in missing)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var target = SafePaths.ResolveFile(GamePaths.LibrariesDir, relative);
-            SafePaths.ResolveFile(GamePaths.LibrariesDir, relative + ".part");
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-
-            var urls = new List<string>();
-
-            if (byPath.TryGetValue(relative, out var library) && library.Downloads?.Artifact?.Url is { Length: > 0 } url)
-                urls.Add(url);
-
-            urls.Add($"{DownloadSources.Bmclapi}/maven/{relative.Replace('\\', '/')}");
-            urls.Add($"https://libraries.minecraft.net/{relative.Replace('\\', '/')}");
-            urls.Add($"https://maven.minecraftforge.net/{relative.Replace('\\', '/')}");
-
-            var ok = false;
-
-            foreach (var source in urls.Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    await DownloadEngine.DownloadAsync([source], target, null, null, null, cancellationToken);
-                    ok = true;
-                    break;
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                catch (Exception ex)
-                {
-                    AppLog.Error(ex, $"补库 {relative}");
-                }
-            }
-
-            if (!ok) AppLog.Info($"补库失败：{relative}");
-
-            done++;
-            progress?.Report(new LaunchProgress(12 + 4.0 * done / Math.Max(1, missing.Count),
-                $"补齐依赖 {done}/{missing.Count}…"));
-        }
+        var urls = new List<string>();
+        if (!string.IsNullOrWhiteSpace(file.Url)) urls.Add(file.Url);
+        urls.Add($"{DownloadSources.Bmclapi}/maven/{file.Path.Replace('\\', '/')}");
+        urls.Add($"https://libraries.minecraft.net/{file.Path.Replace('\\', '/')}");
+        urls.Add($"https://maven.minecraftforge.net/{file.Path.Replace('\\', '/')}");
+        await DownloadEngine.DownloadAsync(urls.Distinct(StringComparer.Ordinal).ToArray(), target, file.Sha1, file.Size, cancellationToken: token);
     }
-
-    private static string BuildClasspath(VersionDetail detail, string jarPath, string instance,
-        out List<string> missing)
-        => BuildClasspathCore(detail, jarPath,
-            path => ExternalSourceService.ResolveLibrary(instance, path)
-                    ?? SafePaths.ResolveFile(GamePaths.LibrariesDir, path), File.Exists, out missing);
 
     internal static string BuildClasspathCore(VersionDetail detail, string jarPath,
         Func<string, string> resolve, Func<string, bool> exists, out List<string> missing)
@@ -336,11 +269,8 @@ public sealed class GameLauncher
         // 只有 natives 的库（jinput-platform 这种）不在 classpath 上：
         // 它们的 downloads.artifact 是空的，按 maven 坐标拼出来的 jar 根本不存在，
         // 以前会被当成“缺失依赖”，导致启动失败。
-        var paths = AllowedLibraries(detail)
-            .Select(library => library.Downloads?.Artifact?.Path
-                               ?? (library.Downloads?.Classifiers is { Count: > 0 }
-                                   ? null
-                                   : MavenPathFromName(library.Name)))
+        var paths = LaunchDependencies.Allowed(detail)
+            .Select(LaunchDependencies.ClasspathPath)
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .ToList();
 
@@ -382,237 +312,6 @@ public sealed class GameLauncher
         return path;
     }
 
-    /// <summary>Fabric/Forge 等 profile 通过 inheritsFrom 继承原版，这里合并成一份可启动的版本。</summary>
-    private static VersionDetail MergeInherited(VersionDetail child, string parentId)
-    {
-        var parentDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, parentId);
-        var parentJson = SafePaths.ResolveFile(parentDir, $"{parentId}.json");
-        if (!File.Exists(parentJson))
-            throw new InvalidOperationException($"缺少基础版本 {parentId}，请先安装它。");
-
-        var parent = JsonSerializer.Deserialize<VersionDetail>(
-                         File.ReadAllText(parentJson))
-                     ?? throw new InvalidOperationException($"基础版本 {parentId} 解析失败");
-
-        var libraries = parent.Libraries
-            .Concat(child.Libraries)
-            .GroupBy(l => l.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.Last())
-            .ToList();
-
-        return new VersionDetail
-        {
-            Id = child.Id,
-            Type = child.Type,
-            MainClass = child.MainClass,
-            Assets = parent.Assets,
-            AssetIndex = parent.AssetIndex,
-            Downloads = parent.Downloads,
-            Libraries = libraries,
-            Arguments = MergeArguments(parent.Arguments, child.Arguments),
-            MinecraftArguments = child.MinecraftArguments ?? parent.MinecraftArguments,
-            JavaVersion = child.JavaVersion ?? parent.JavaVersion,
-            InheritsFrom = parentId,
-        };
-    }
-
-
-    private static List<string> BuildArguments(VersionDetail detail, string id, string gameDir,
-        string nativesDir, string classpath, string assetsDir, string playerName, string uuid,
-        string accessToken, bool isMicrosoft, string xuid, int memoryMb)
-    {
-        if (string.IsNullOrWhiteSpace(uuid)) uuid = OfflineUuid(playerName);
-
-        var values = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["auth_player_name"] = playerName,
-            ["version_name"] = id,
-            ["game_directory"] = gameDir,
-            ["assets_root"] = assetsDir,
-            ["game_assets"] = Path.Combine(assetsDir, "virtual", "legacy"),
-            ["assets_index_name"] = detail.AssetIndex?.Id ?? detail.Assets,
-            ["auth_uuid"] = uuid,
-            ["auth_access_token"] = string.IsNullOrWhiteSpace(accessToken) ? "0" : accessToken,
-            ["auth_session"] = "0",
-            ["user_type"] = isMicrosoft ? "msa" : "legacy",
-            ["version_type"] = string.IsNullOrEmpty(detail.Type) ? "release" : detail.Type,
-            ["natives_directory"] = nativesDir,
-            ["library_directory"] = GamePaths.LibrariesDir,
-            ["classpath"] = classpath,
-            ["classpath_separator"] = ";",
-            ["launcher_name"] = "MutsumiLauncher",
-            ["launcher_version"] = AppInfo.Version,
-            ["clientid"] = "0",
-            ["auth_xuid"] = string.IsNullOrWhiteSpace(xuid) ? "0" : xuid,
-        };
-
-        var arguments = new List<string>
-        {
-            $"-Djava.library.path={nativesDir}",
-            "-Dfile.encoding=UTF-8",
-        };
-
-        if (memoryMb > 0) arguments.Add($"-Xmx{memoryMb}M");
-
-        arguments.Add($"-Djava.io.tmpdir={Path.Combine(gameDir, "temp")}");
-
-        // Forge / NeoForge 等会在 arguments.jvm 里带自定义 JVM 参数
-        if (detail.Arguments is { ValueKind: System.Text.Json.JsonValueKind.Object } jvmContainer
-            && jvmContainer.TryGetProperty("jvm", out var jvmArray)
-            && jvmArray.ValueKind == System.Text.Json.JsonValueKind.Array)
-        {
-            foreach (var item in jvmArray.EnumerateArray())
-            {
-                if (!IsArgumentAllowed(item)) continue;
-
-                foreach (var raw in ReadArgumentValues(item))
-                {
-                    var value = Substitute(raw, values);
-                    if (!string.IsNullOrWhiteSpace(value)) arguments.Add(value);
-                }
-            }
-        }
-
-        arguments.Add("-cp");
-        arguments.Add(classpath);
-
-        if (!string.IsNullOrWhiteSpace(detail.MainClass)) arguments.Add(detail.MainClass);
-
-        var hasModernArguments = detail.Arguments is
-            { ValueKind: System.Text.Json.JsonValueKind.Object } modern
-            && modern.TryGetProperty("game", out _);
-
-        if (!hasModernArguments && !string.IsNullOrWhiteSpace(detail.MinecraftArguments))
-        {
-            foreach (var token in detail.MinecraftArguments.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-                arguments.Add(Substitute(token, values));
-            return arguments;
-        }
-
-        if (detail.Arguments is { ValueKind: JsonValueKind.Object } gameArguments)
-        {
-            foreach (var element in gameArguments.EnumerateObject())
-            {
-                // 只处理 game 参数；JVM 参数已在上面手工拼好
-                if (!element.Name.Equals("game", StringComparison.OrdinalIgnoreCase)) continue;
-
-                foreach (var item in element.Value.EnumerateArray())
-                {
-                    if (!IsArgumentAllowed(item)) continue;
-
-                    foreach (var raw in ReadArgumentValues(item))
-                        arguments.Add(Substitute(raw, values));
-                }
-            }
-        }
-
-        return arguments;
-    }
-
-    /// <summary>把父/子版本的 arguments 合并成一个 JSON 对象（game + jvm 数组拼接）。</summary>
-    private static System.Text.Json.JsonElement? MergeArguments(
-        System.Text.Json.JsonElement? parent, System.Text.Json.JsonElement? child)
-    {
-        if (parent is null) return child;
-        if (child is null) return parent;
-
-        static List<string> Read(System.Text.Json.JsonElement element, string name)
-        {
-            if (!element.TryGetProperty(name, out var array)
-                || array.ValueKind != System.Text.Json.JsonValueKind.Array)
-                return [];
-
-            return array.EnumerateArray().Select(item => item.GetRawText()).ToList();
-        }
-
-        var game = Read(parent.Value, "game").Concat(Read(child.Value, "game")).ToList();
-        var jvm = Read(parent.Value, "jvm").Concat(Read(child.Value, "jvm")).ToList();
-
-        var json = "{\"game\":[" + string.Join(",", game) + "],\"jvm\":[" + string.Join(",", jvm) + "]}";
-        using var document = System.Text.Json.JsonDocument.Parse(json);
-        return document.RootElement.Clone();
-    }
-
-    /// <summary>按 rules 过滤参数（例如 -XstartOnFirstThread 只允许 macOS）。</summary>
-    private static bool IsArgumentAllowed(System.Text.Json.JsonElement item)
-    {
-        if (item.ValueKind != System.Text.Json.JsonValueKind.Object) return true;
-        if (!item.TryGetProperty("rules", out var rules)
-            || rules.ValueKind != System.Text.Json.JsonValueKind.Array)
-            return true;
-
-        var allowed = false;
-
-        foreach (var rule in rules.EnumerateArray())
-        {
-            if (!RuleMatches(rule)) continue;
-
-            var action = rule.TryGetProperty("action", out var actionElement)
-                ? actionElement.GetString()
-                : "allow";
-
-            allowed = action == "allow";
-        }
-
-        return allowed;
-    }
-
-    private static bool RuleMatches(System.Text.Json.JsonElement rule)
-    {
-        // 需要启动器特性判断的规则（demo、自定义分辨率等）一律跳过
-        if (rule.TryGetProperty("features", out _)) return false;
-
-        if (rule.TryGetProperty("os", out var os))
-        {
-            if (os.TryGetProperty("name", out var name)
-                && !string.Equals(name.GetString(), "windows", StringComparison.OrdinalIgnoreCase))
-                return false;
-
-            if (os.TryGetProperty("arch", out var arch)
-                && !string.Equals(arch.GetString(), "x86_64", StringComparison.OrdinalIgnoreCase))
-                return false;
-        }
-
-        return true;
-    }
-
-    private static IEnumerable<string> ReadArgumentValues(System.Text.Json.JsonElement item)
-    {
-        if (item.ValueKind == System.Text.Json.JsonValueKind.String)
-        {
-            var value = item.GetString();
-            if (!string.IsNullOrWhiteSpace(value)) yield return value;
-            yield break;
-        }
-
-        if (item.ValueKind != System.Text.Json.JsonValueKind.Object) yield break;
-        if (!item.TryGetProperty("value", out var valueElement)) yield break;
-
-        if (valueElement.ValueKind == System.Text.Json.JsonValueKind.String)
-        {
-            var value = valueElement.GetString();
-            if (!string.IsNullOrWhiteSpace(value)) yield return value;
-        }
-        else if (valueElement.ValueKind == System.Text.Json.JsonValueKind.Array)
-        {
-            foreach (var entry in valueElement.EnumerateArray())
-            {
-                var value = entry.GetString();
-                if (!string.IsNullOrWhiteSpace(value)) yield return value;
-            }
-        }
-    }
-
-    private static string Substitute(string value, IReadOnlyDictionary<string, string> map)
-    {
-        foreach (var (key, replacement) in map)
-        {
-            value = value.Replace("${" + key + "}", replacement, StringComparison.Ordinal);
-        }
-
-        return value;
-    }
-
     private static async Task<JavaRuntime?> PickJavaAsync(VersionDetail detail, string preferredPath,
         IProgress<LaunchProgress>? progress, CancellationToken cancellationToken, string gameVersion)
     {
@@ -621,63 +320,4 @@ public sealed class GameLauncher
         return await JavaSelector.PickAsync(gameVersion, cancellationToken, detail, downloadProgress, preferredPath);
     }
 
-    private static IEnumerable<Artifact> NativeClassifiers(Library library)
-    {
-        if (library.Downloads?.Classifiers is null) yield break;
-        foreach (var (key, value) in library.Downloads.Classifiers)
-        {
-            if (key.Contains("natives-windows", StringComparison.OrdinalIgnoreCase))
-                yield return value;
-        }
-    }
-
-    private static IEnumerable<Library> AllowedLibraries(VersionDetail detail)
-        => detail.Libraries.Where(IsAllowedOnWindows);
-
-    private static bool IsAllowedOnWindows(Library library)
-    {
-        if (library.Rules is null || library.Rules.Count == 0) return true;
-
-        var allowed = false;
-        foreach (var rule in library.Rules)
-        {
-            var applies = rule.Os is null
-                          || string.IsNullOrEmpty(rule.Os.Name)
-                          || rule.Os.Name.Equals("windows", StringComparison.OrdinalIgnoreCase);
-
-            if (!applies) continue;
-            allowed = rule.Action.Equals("allow", StringComparison.OrdinalIgnoreCase);
-        }
-
-        return allowed;
-    }
-
-    private static void ExtractNatives(string jarPath, string nativesDir, CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var archive = ZipFile.OpenRead(jarPath);
-            foreach (var entry in archive.Entries)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!entry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) continue;
-
-                var target = SafePaths.ResolveFile(nativesDir, SafePaths.FileName(entry.Name));
-                entry.ExtractToFile(target, overwrite: true);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, $"extract natives {Path.GetFileName(jarPath)}");
-        }
-    }
-
-    private static string OfflineUuid(string name)
-    {
-        var hash = MD5.HashData(Encoding.UTF8.GetBytes("OfflinePlayer:" + name));
-        hash[6] = (byte)((hash[6] & 0x0F) | 0x30);
-        hash[8] = (byte)((hash[8] & 0x3F) | 0x80);
-        return Convert.ToHexString(hash).ToLowerInvariant();
-    }
 }
