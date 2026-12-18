@@ -3,6 +3,41 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5-beta.1] - 2026-12-18
+
+### 更新内容
+
+#### 界面
+
+- 顶栏导航改为「分段胶囊」高亮：淡绿底轨 + 白色浮动滑块，选中项文字跟随主色
+- 滑块切换改为弹性缓动（300ms），页面切换按页签方向轻滑入位
+- 窗口圆角改为 HWND 区域裁切，去掉圆角外的浅色漏边
+- 动效统一、页面懒创建，减少刷新与渲染开销
+
+#### 安全
+
+- 自动更新改为验签：用内置公钥校验 update-manifest 签名，并校验安装包 SHA-256
+- 账号令牌使用当前 Windows 用户的 DPAPI 加密保存，不再写明文
+- 日志统一脱敏；导入路径 / 压缩包边界校验（拒绝路径穿越、目录联接等）
+- 配置损坏时加密隔离，不再静默用默认值覆盖
+
+#### 稳定性
+
+- 版本安装、整合包导入、存档备份还原、Mod 更新改为「暂存 → 校验 → 提交」，失败可回滚
+- 实例迁移 / 运行增加互斥闸门；游戏进程独立租约直到退出与日志排空
+- 修复 NeoForge 启动 classpath 重复导致的引导失败
+
+#### 测试与工程
+
+- 新增零依赖的安全回归测试套件与签名工具，接入 CI（build.yml 也覆盖 beta 分支）
+
+### 技术实现
+
+- 顶栏：`PrimaryNavigationMotion` 用 `BackEase`（EaseOut, Amplitude 0.1）+ 300ms；`SlidingHighlight.Move` 新增 `easing` / `milliseconds` 参数
+- 页面切换：新增 `UiMotion.EnterHorizontal`，按 `launch / download / settings` 的索引差决定从 ±18px 滑入
+- 大量页面逻辑抽到独立服务（`ResourceCatalog`、`ModUpdateWorkflow`、`LaunchProfileResolver` 等）；`InternalsVisibleTo` 开放给测试
+- 新增 `UpdateTrust` / `SecretProtection` / `LogRedactor` / `SafePaths` 等安全组件
+
 ## [1.1.4] - 2026-11-15
 
 ### 更新内容
