@@ -8,15 +8,16 @@ namespace MutsumiLauncher.Controls;
 /// <summary>统一的短动效。只替换当前属性的时钟，结束后提交值并释放时钟。</summary>
 public static class UiMotion
 {
-    public const int SelectionMilliseconds = 180;
+    public const int SelectionMilliseconds = 220;
     public const int PageMilliseconds = 160;
     private static readonly ConditionalWeakTable<Animatable, Dictionary<DependencyProperty, long>> Versions = new();
-    public static bool Enabled => SystemParameters.ClientAreaAnimation
+    internal static bool LightweightEnabled => SystemParameters.ClientAreaAnimation;
+    public static bool Enabled => LightweightEnabled
         && RenderOptions.ProcessRenderMode != System.Windows.Interop.RenderMode.SoftwareOnly
         && (RenderCapability.Tier >> 16) > 0;
 
     public static void To(Animatable target, DependencyProperty property, double value,
-        bool animate = true, int milliseconds = SelectionMilliseconds, Action? completed = null)
+        bool animate = true, int milliseconds = SelectionMilliseconds, Action? completed = null, bool lightweight = false)
     {
         var versions = Versions.GetOrCreateValue(target);
         var version = versions.GetValueOrDefault(property) + 1;
@@ -24,7 +25,7 @@ public static class UiMotion
         var from = (double)target.GetValue(property);
         target.BeginAnimation(property, null);
         target.SetValue(property, value);
-        if (!animate || !Enabled || Math.Abs(from - value) < 0.001)
+        if (!animate || !(lightweight ? LightweightEnabled : Enabled) || Math.Abs(from - value) < 0.001)
         {
             completed?.Invoke();
             return;
@@ -68,7 +69,7 @@ public static class UiMotion
         element.BeginAnimation(UIElement.OpacityProperty, animation, HandoffBehavior.SnapshotAndReplace);
     }
 
-    public static void Enter(FrameworkElement element, bool animate = true)
+    public static void Enter(FrameworkElement element, bool animate = true, double slideDistance = 6)
     {
         animate &= element.IsVisible && PresentationSource.FromVisual(element) is not null;
         element.BeginAnimation(UIElement.OpacityProperty, null);
@@ -79,7 +80,7 @@ public static class UiMotion
         else if (slide.IsFrozen)
             element.RenderTransform = slide = slide.Clone();
         slide.BeginAnimation(TranslateTransform.YProperty, null);
-        slide.Y = animate && Enabled ? 6 : 0;
+        slide.Y = animate && Enabled ? slideDistance : 0;
         To(slide, TranslateTransform.YProperty, 0, animate, PageMilliseconds);
     }
 

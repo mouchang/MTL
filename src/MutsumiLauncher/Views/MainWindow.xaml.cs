@@ -13,6 +13,10 @@ public partial class MainWindow : Window
 {
     private readonly Controls.PageRegistry _pages = new();
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(2.4) };
+    private readonly DispatcherTimer _navCollapseTimer = new()
+    {
+        Interval = TimeSpan.FromMilliseconds(Controls.UiMotion.SelectionMilliseconds + 60),
+    };
     private readonly Controls.UiRefreshQueue _downloadRefresh;
     private bool _suppressNav;
     private bool _navExpanded;
@@ -35,6 +39,7 @@ public partial class MainWindow : Window
             VersionInstallation.InstanceInstalled -= OnResourceInstanceInstalled;
             _downloadRefresh.Dispose();
             _toastTimer.Stop();
+            _navCollapseTimer.Stop();
         };
 
         // 适配小屏 / 高缩放：窗口不超过工作区的 92%
@@ -51,11 +56,11 @@ public partial class MainWindow : Window
             _toastTimer.Stop();
             Controls.UiMotion.Fade(Toast, 0);
         };
+        _navCollapseTimer.Tick += (_, _) => SetNavExpanded(false);
 
         Loaded += (_, _) =>
         {
-            UpdateShellClip();
-
+            Controls.WindowRegionClip.Apply(this, 26);
             // 从别的窗口点开启动器时，窗口经常被挡在后面：先激活，再短暂置顶，
             _ = OfferLayoutMigrationAsync();
 
@@ -80,7 +85,7 @@ public partial class MainWindow : Window
 
             _ = ShowFirstRunAnnouncementAsync();
         };
-        SizeChanged += (_, _) => UpdateShellClip();
+        SizeChanged += (_, _) => Controls.WindowRegionClip.Apply(this, 26);
     }
 
     private void OnResourceInstanceInstalled(string instance)
@@ -92,13 +97,6 @@ public partial class MainWindow : Window
 
         // 导航层像弹层一样：启动页上点外部自动收起（子页上保持常驻，同设计稿）
         if (_navExpanded && _currentPage == "launch" && !TitleBar.IsMouseOver) SetNavExpanded(false);
-    }
-
-    private void UpdateShellClip()
-    {
-        if (Shell.ActualWidth <= 0 || Shell.ActualHeight <= 0) return;
-        Shell.Clip = new RectangleGeometry(
-            new Rect(0, 0, Shell.ActualWidth, Shell.ActualHeight), 26, 26);
     }
 
     private void ShowPage(string key, bool animate = true)
@@ -113,8 +111,11 @@ public partial class MainWindow : Window
         NavSettings.IsChecked = key == "settings";
         _suppressNav = false;
 
-        // 进子页时导航层自动展开，回启动页时收起
-        SetNavExpanded(key != "launch", animate);
+        // 返回启动页时先让选中高亮到位，再收起顶栏。
+        if (key == "launch" && _navExpanded && animate && Controls.UiMotion.LightweightEnabled)
+            _navCollapseTimer.Start();
+        else
+            SetNavExpanded(key != "launch", animate);
 
         Backdrop.SetResourceReference(System.Windows.Controls.Image.SourceProperty,
             key == "launch" ? "BackdropImage" : "BlurredBackdropImage");
@@ -130,7 +131,8 @@ public partial class MainWindow : Window
             community.ClearJumpTarget();
         }
 
-        Controls.UiMotion.Enter(page, animate);
+        // 下载与设置的侧栏共用同一位置，切页时保持这个锚点不动。
+        Controls.UiMotion.Enter(PageHost, animate, slideDistance: key == "launch" ? 6 : 0);
 
         UpdateDownloadFloater();
     }
@@ -216,6 +218,8 @@ public partial class MainWindow : Window
 
     private void SetNavExpanded(bool expanded, bool animate = true)
     {
+        _navCollapseTimer.Stop();
+        if (animate && _navExpanded == expanded) return;
         _navExpanded = expanded;
         var translate = (TranslateTransform)NavTabLayer.RenderTransform;
         Controls.UiMotion.Fade(NavBarSurface, expanded ? 1 : 0, animate);
@@ -292,6 +296,7 @@ public partial class MainWindow : Window
     public void OpenVersionSettings()
     {
         if (_settingsOpen) return;
+        _navCollapseTimer.Stop();
         _settingsOpen = true;
 
         if (_settingsView is null)

@@ -18,7 +18,7 @@ public static class SlidingHighlight
     private static readonly ConditionalWeakTable<Border, Request> Requests = new();
     /// <summary>把高亮块移到目标控件的位置，并让它和目标同高同宽。</summary>
     public static void Move(Border indicator, FrameworkElement target, FrameworkElement container,
-        bool animate, double heightInset = 0, bool allowRetry = true)
+        bool animate, double heightInset = 0, bool allowRetry = true, bool lightweight = false)
     {
         var request = Requests.GetOrCreateValue(indicator);
         var version = ++request.Version;
@@ -30,44 +30,35 @@ public static class SlidingHighlight
             container.Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (request.Version == version && target.ActualWidth > 0)
-                    Move(indicator, target, container, false, heightInset, allowRetry: false);
+                    Move(indicator, target, container, animate, heightInset, allowRetry: false, lightweight: lightweight);
             }), System.Windows.Threading.DispatcherPriority.Loaded);
 
             return;
         }
 
-        double x, y;
-
-        try
-        {
-            var offset = target.TransformToAncestor(container).Transform(new Point(0, 0));
-            x = offset.X;
-            y = offset.Y;
-        }
-        catch
-        {
-            return;
-        }
+        if (VisualTreeHelper.GetParent(target) is not Visual parent || !container.IsAncestorOf(target)) return;
+        // 使用布局位置，避免把按钮点击时的微缩放算进选中块的位置。
+        var offset = (Point)VisualTreeHelper.GetOffset(target);
+        if (parent != container) offset = parent.TransformToAncestor(container).Transform(offset);
 
         var width = target.ActualWidth;
         var height = Math.Max(8, target.ActualHeight - heightInset);
-        // 尺寸只在切换时布局一次；逐帧只改变 RenderTransform，避免整个页面反复 Measure。
-        indicator.BeginAnimation(FrameworkElement.WidthProperty, null);
-        indicator.BeginAnimation(FrameworkElement.HeightProperty, null);
+        var (scale, translate) = GetTransforms(indicator);
+        var transition = animate && (lightweight ? UiMotion.LightweightEnabled : UiMotion.Enabled)
+            && indicator.IsVisible && indicator.Opacity > .01
+            && indicator.Width > 0 && indicator.Height > 0;
+        // 以当前显示尺寸为起点，重新设置目标布局尺寸后用缩放补偿，再过渡到 1。
+        // 快速切换也能接续上一次的中间帧，不会先跳到上一项的最终宽高。
+        var startScaleX = transition ? indicator.Width * scale.ScaleX / width : 1;
+        var startScaleY = transition ? indicator.Height * scale.ScaleY / height : 1;
         indicator.Width = width;
         indicator.Height = height;
-
-        var translate = indicator.RenderTransform as TranslateTransform;
-
-        if (translate is null || translate.IsFrozen)
-        {
-            translate = translate?.Clone() ?? new TranslateTransform();
-            indicator.RenderTransform = translate;
-        }
-
-        var transition = animate && indicator.Opacity > .01;
-        UiMotion.To(translate, TranslateTransform.XProperty, x, transition);
-        UiMotion.To(translate, TranslateTransform.YProperty, y + heightInset / 2, transition);
+        UiMotion.To(scale, ScaleTransform.ScaleXProperty, startScaleX, animate: false);
+        UiMotion.To(scale, ScaleTransform.ScaleYProperty, startScaleY, animate: false);
+        UiMotion.To(scale, ScaleTransform.ScaleXProperty, 1, transition, lightweight: lightweight);
+        UiMotion.To(scale, ScaleTransform.ScaleYProperty, 1, transition, lightweight: lightweight);
+        UiMotion.To(translate, TranslateTransform.XProperty, offset.X, transition, lightweight: lightweight);
+        UiMotion.To(translate, TranslateTransform.YProperty, offset.Y + heightInset / 2, transition, lightweight: lightweight);
 
         if (indicator.Opacity < 0.99) indicator.Opacity = 1;
 
@@ -82,4 +73,16 @@ public static class SlidingHighlight
         }
     }
 
+    private static (ScaleTransform Scale, TranslateTransform Translate) GetTransforms(Border indicator)
+    {
+        if (indicator.RenderTransform is TransformGroup group && !group.IsFrozen
+            && group.Children is [ScaleTransform scale, TranslateTransform translate]
+            && !scale.IsFrozen && !translate.IsFrozen)
+            return (scale, translate);
+
+        var size = new ScaleTransform();
+        var position = (indicator.RenderTransform as TranslateTransform)?.CloneCurrentValue() ?? new TranslateTransform();
+        indicator.RenderTransform = new TransformGroup { Children = { size, position } };
+        return (size, position);
+    }
 }

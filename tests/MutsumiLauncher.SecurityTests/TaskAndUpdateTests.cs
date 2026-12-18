@@ -243,6 +243,10 @@ internal static class TaskAndUpdateTests
             var source = Path.Combine(directory, "source");
             Directory.CreateDirectory(Path.Combine(source, "versions", "fixture"));
             File.WriteAllText(Path.Combine(source, "versions", "fixture", "fixture.json"), "{}");
+            Directory.CreateDirectory(Path.Combine(source, "versions", "fixture", "saves", "world"));
+            File.WriteAllText(Path.Combine(source, "versions", "fixture", "saves", "world", "level.dat"), "world");
+            Directory.CreateDirectory(Path.Combine(source, "versions", "not-selected"));
+            File.WriteAllText(Path.Combine(source, "versions", "not-selected", "keep"), "unselected");
             Directory.CreateDirectory(Path.Combine(source, "saves"));
             File.WriteAllText(Path.Combine(source, "saves", "keep"), "keep");
             var versions = Path.Combine(directory, "versions");
@@ -250,7 +254,10 @@ internal static class TaskAndUpdateTests
                 versions, Path.Combine(directory, "libraries"), Path.Combine(directory, "assets"), null,
                 CancellationToken.None).GetAwaiter().GetResult();
             Assert(result.Failed.Count == 0 && File.Exists(Path.Combine(versions, "fixture", "fixture.json")));
-            Assert(!Directory.Exists(Path.Combine(source, "versions", "fixture")) && File.ReadAllText(Path.Combine(source, "saves", "keep")) == "keep");
+            Assert(!Directory.Exists(Path.Combine(source, "versions", "fixture")));
+            Assert(File.ReadAllText(Path.Combine(versions, "fixture", "saves", "world", "level.dat")) == "world");
+            Assert(File.ReadAllText(Path.Combine(source, "versions", "not-selected", "keep")) == "unselected");
+            Assert(File.ReadAllText(Path.Combine(source, "saves", "keep")) == "keep");
         });
         check("外部导入取消保留全部源数据", () =>
         {
@@ -282,5 +289,113 @@ internal static class TaskAndUpdateTests
             Assert(result.Failed.Count == 1 && File.ReadAllText(Path.Combine(versions, "fixture", "keep")) == "keep");
             Assert(Directory.Exists(Path.Combine(source, "versions", "fixture")));
         });
+        check("外部导入固定版本请求且拒绝重复名称", () =>
+        {
+            var directory = DirectoryForTest();
+            var source = Path.Combine(directory, "source");
+            var versions = Path.Combine(directory, "versions");
+            Directory.CreateDirectory(Path.Combine(source, "versions", "fixture"));
+            File.WriteAllText(Path.Combine(source, "versions", "fixture", "fixture.json"), "{}");
+            var selected = new List<string> { "fixture" };
+            var progress = new CallbackProgress<MinecraftImportService.Progress>(_ => selected.Clear());
+            var result = MinecraftImportService.ImportCoreAsync(source, selected, new(false, false, false),
+                versions, Path.Combine(directory, "libraries"), Path.Combine(directory, "assets"), progress,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Assert(result.Imported.SequenceEqual(["fixture"]) && File.Exists(Path.Combine(versions, "fixture", "fixture.json")));
+
+            var duplicate = MinecraftImportService.ImportCoreAsync(source, ["fixture", "FIXTURE"], new(false, false, false),
+                Path.Combine(directory, "other-versions"), Path.Combine(directory, "other-libraries"),
+                Path.Combine(directory, "other-assets"), null, CancellationToken.None);
+            try { duplicate.GetAwaiter().GetResult(); throw new Exception("重复版本名称未被拒绝"); }
+            catch (InvalidDataException) { }
+
+            var emptyTarget = Path.Combine(directory, "empty-target");
+            try
+            {
+                MinecraftImportService.ImportCoreAsync(source, [], new(false, false, false), emptyTarget,
+                    Path.Combine(directory, "empty-libraries"), Path.Combine(directory, "empty-assets"), null,
+                    new CancellationToken(true)).GetAwaiter().GetResult();
+                throw new Exception("预取消空导入未被取消");
+            }
+            catch (OperationCanceledException) { }
+            Assert(!Directory.Exists(emptyTarget));
+        });
+        check("外部导入全部源版本校验通过后才开始清理", () =>
+        {
+            var directory = DirectoryForTest();
+            var source = Path.Combine(directory, "source");
+            var versions = Path.Combine(directory, "versions");
+            foreach (var version in new[] { "first", "second" })
+            {
+                Directory.CreateDirectory(Path.Combine(source, "versions", version));
+                File.WriteAllText(Path.Combine(source, "versions", version, version + ".json"), "{}");
+            }
+
+            var progress = new CallbackProgress<MinecraftImportService.Progress>(item =>
+            {
+                if (item.Message == "补齐 libraries / assets…")
+                    File.WriteAllText(Path.Combine(source, "versions", "second", "changed.txt"), "changed");
+            });
+            var result = MinecraftImportService.ImportCoreAsync(source, ["first", "second"], new(true, true, false),
+                versions, Path.Combine(directory, "libraries"), Path.Combine(directory, "assets"), progress,
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Assert(result.Imported.Count == 2 && result.Failed.Count == 1);
+            Assert(Directory.Exists(Path.Combine(source, "versions", "first")));
+            Assert(Directory.Exists(Path.Combine(source, "versions", "second")));
+        });
+        check("外部导入源清理移动失败回滚已隔离目录", () =>
+        {
+            var directory = DirectoryForTest();
+            var source = Path.Combine(directory, "source");
+            var versions = Path.Combine(directory, "versions");
+            foreach (var version in new[] { "first", "second" })
+            {
+                Directory.CreateDirectory(Path.Combine(source, "versions", version));
+                File.WriteAllText(Path.Combine(source, "versions", version, version + ".json"), "{}");
+            }
+
+            var moveCount = 0;
+            void MoveDirectory(string from, string to)
+            {
+                if (Interlocked.Increment(ref moveCount) == 2) throw new IOException("injected move failure");
+                Directory.Move(from, to);
+            }
+
+            var plan = MinecraftImportPlan.Create(source, ["first", "second"], new(true, true, false), versions,
+                Path.Combine(directory, "libraries"), Path.Combine(directory, "assets"));
+            using var operation = DataOperationGate.EnterOperation();
+            using var lease = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, plan.LeasePaths.ToArray());
+            var result = MinecraftImportWorkflow.ExecuteAsync(plan, null, CancellationToken.None, MoveDirectory).GetAwaiter().GetResult();
+
+            Assert(result.Imported.Count == 2 && result.Failed.Count == 1);
+            Assert(File.Exists(Path.Combine(source, "versions", "first", "first.json")));
+            Assert(File.Exists(Path.Combine(source, "versions", "second", "second.json")));
+            Assert(!Directory.EnumerateDirectories(Path.Combine(source, "versions"), ".mtl-import-cleanup-*", SearchOption.TopDirectoryOnly).Any());
+        });
+        check("外部导入隔离区清理失败报告并保留源数据", () =>
+        {
+            var directory = DirectoryForTest();
+            var source = Path.Combine(directory, "source");
+            var versions = Path.Combine(directory, "versions");
+            Directory.CreateDirectory(Path.Combine(source, "versions", "fixture"));
+            File.WriteAllText(Path.Combine(source, "versions", "fixture", "fixture.json"), "{}");
+            var plan = MinecraftImportPlan.Create(source, ["fixture"], new(true, true, false), versions,
+                Path.Combine(directory, "libraries"), Path.Combine(directory, "assets"));
+            using var operation = DataOperationGate.EnterOperation();
+            using var lease = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, plan.LeasePaths.ToArray());
+            var result = MinecraftImportWorkflow.ExecuteAsync(plan, null, CancellationToken.None,
+                deleteDirectory: _ => throw new IOException("injected delete failure")).GetAwaiter().GetResult();
+
+            var quarantine = Directory.EnumerateDirectories(Path.Combine(source, "versions"), ".mtl-import-cleanup-*", SearchOption.TopDirectoryOnly).Single();
+            Assert(result.Imported.SequenceEqual(["fixture"]) && result.Failed.Count == 1);
+            Assert(File.Exists(Path.Combine(quarantine, "fixture", "fixture.json")));
+            Assert(File.Exists(Path.Combine(versions, "fixture", "fixture.json")));
+        });
+    }
+
+    private sealed class CallbackProgress<T>(Action<T> callback) : IProgress<T>
+    {
+        public void Report(T value) => callback(value);
     }
 }

@@ -234,6 +234,44 @@ internal static class BoundaryTests
             Reject(() => ConfigurationStore.Load<AppConfig>(path, AppConfig.Validate, _ => throw new Exception("不得提示恢复")));
             Assert(File.ReadAllText(path) == "broken");
         });
+        check("恢复写入受阻时保留主文件和快照，解除占用后可恢复并重新加载", () =>
+        {
+            var dir = Fixture();
+            var path = Path.Combine(dir, "config.json");
+            const string token = "fixture-recovery-refresh-token";
+            var json = JsonSerializer.Serialize(new AppConfig
+            {
+                ThemeMode = "dark", SelectedVersion = "fixture-version", Accounts = [new() { RefreshToken = token }],
+            });
+            ConfigurationStore.Write(path, json);
+            var snapshot = ConfigurationStore.RecoveryPath(path);
+            File.WriteAllText(path, "broken");
+
+            var prompts = 0;
+            bool Confirm(string _) { prompts++; return true; }
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                try
+                {
+                    ConfigurationStore.Load<AppConfig>(path, AppConfig.Validate, Confirm);
+                    throw new InvalidOperationException("恢复不应覆盖正在使用的配置文件");
+                }
+                catch (ConfigurationPersistenceException ex) when (ex.InnerException is IOException or UnauthorizedAccessException) { }
+            }
+            if (prompts != 1 || File.ReadAllText(path) != "broken" || File.ReadAllText(snapshot) != json)
+                throw new InvalidOperationException($"恢复受阻后文件内容或确认次数不符（确认 {prompts} 次）");
+            if (Directory.EnumerateFiles(dir, "*.tmp").Any())
+                throw new InvalidOperationException("恢复受阻后留下了临时文件");
+
+            ConfigurationStore.Load<AppConfig>(path, AppConfig.Validate, Confirm);
+            var reloaded = ConfigurationStore.Load<AppConfig>(path, AppConfig.Validate, Confirm);
+            if (prompts != 2 || reloaded.ThemeMode != "dark" || reloaded.SelectedVersion != "fixture-version")
+                throw new InvalidOperationException($"重试后没有从主文件加载原设置（确认 {prompts} 次）");
+            if (reloaded.Accounts.Single().RefreshToken != token || File.ReadAllText(path).Contains(token))
+                throw new InvalidOperationException("恢复后的令牌无法解密或以明文保存");
+            if (File.ReadAllText(snapshot) != json)
+                throw new InvalidOperationException("恢复流程改动了快照");
+        });
         check("配置原子保存失败保留主文件及恢复快照", () =>
         {
             var path = Path.Combine(Fixture(), "config.json");

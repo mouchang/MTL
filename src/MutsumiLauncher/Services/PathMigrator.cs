@@ -171,6 +171,55 @@ public static class PathMigrator
         }
     }
 
+    internal static Result VerifyDirectory(string source, string target, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
+            target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
+            if (Overlaps(source, target))
+                throw new InvalidDataException("源目录与目标目录不能相同或互相包含。");
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Directory.Exists(source) || !Directory.Exists(target))
+                return new Result(false, 0, 0, "源目录或目标目录不存在");
+
+            var sourceDirectories = new List<string>();
+            var sourceFiles = new List<string>();
+            Scan(source, "", sourceDirectories, sourceFiles, cancellationToken);
+            var targetDirectories = new List<string>();
+            var targetFiles = new List<string>();
+            Scan(target, "", targetDirectories, targetFiles, cancellationToken);
+
+            if (!sourceDirectories.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(targetDirectories)
+                || !sourceFiles.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(targetFiles))
+                return new Result(false, 0, 0, "源目录与导入副本的文件结构不同");
+
+            long bytes = 0;
+            foreach (var relative in sourceFiles)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var sourceFile = SafePaths.ResolveFile(source, relative);
+                var targetFile = SafePaths.ResolveFile(target, relative);
+                var sourceInfo = new FileInfo(sourceFile);
+                var targetInfo = new FileInfo(targetFile);
+                if (sourceInfo.Length != targetInfo.Length
+                    || !Hash(sourceFile, cancellationToken).SequenceEqual(Hash(targetFile, cancellationToken)))
+                    return new Result(false, 0, 0, "源文件与导入副本内容不同：" + relative);
+                bytes += sourceInfo.Length;
+            }
+
+            return new Result(true, sourceFiles.Count, bytes, null);
+        }
+        catch (OperationCanceledException)
+        {
+            return new Result(false, 0, 0, "已取消");
+        }
+        catch (Exception ex)
+        {
+            return new Result(false, 0, 0, ex.Message);
+        }
+    }
+
     private static void TryCleanup(Action action)
     {
         try { action(); }

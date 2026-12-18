@@ -4,42 +4,52 @@ using System.Windows.Media;
 
 namespace MutsumiLauncher.Controls;
 
-/// <summary>顶栏专属动效：各项原地显影，短下划线舒展；不使用侧栏的滑动高亮。</summary>
+/// <summary>让顶栏按钮共用一块选中高亮；按键和鼠标走同一条选中事件。</summary>
 public static class PrimaryNavigationMotion
 {
-    public static readonly DependencyProperty EnabledProperty = DependencyProperty.RegisterAttached(
-        "Enabled", typeof(bool), typeof(PrimaryNavigationMotion), new PropertyMetadata(false, Changed));
-    public static bool GetEnabled(DependencyObject obj) => (bool)obj.GetValue(EnabledProperty);
-    public static void SetEnabled(DependencyObject obj, bool value) => obj.SetValue(EnabledProperty, value);
+    public static readonly DependencyProperty IndicatorProperty = DependencyProperty.RegisterAttached(
+        "Indicator", typeof(Border), typeof(PrimaryNavigationMotion), new PropertyMetadata(null, Changed));
+    public static Border? GetIndicator(DependencyObject obj) => (Border?)obj.GetValue(IndicatorProperty);
+    public static void SetIndicator(DependencyObject obj, Border? value) => obj.SetValue(IndicatorProperty, value);
+
     private static void Changed(DependencyObject obj, DependencyPropertyChangedEventArgs e)
     {
-        if (obj is not RadioButton button) return;
-        if ((bool)e.NewValue)
+        if (obj is not Panel tabs) return;
+        if (e.OldValue is Border)
         {
-            button.Checked += Selected;
-            button.Unchecked += Selected;
-            button.Loaded += Loaded;
+            tabs.RemoveHandler(RadioButton.CheckedEvent, new RoutedEventHandler(Selected));
+            tabs.Loaded -= Loaded;
+            tabs.SizeChanged -= SizeChanged;
         }
-        else
+        if (e.NewValue is Border)
         {
-            button.Checked -= Selected;
-            button.Unchecked -= Selected;
-            button.Loaded -= Loaded;
+            tabs.AddHandler(RadioButton.CheckedEvent, new RoutedEventHandler(Selected));
+            tabs.Loaded += Loaded;
+            tabs.SizeChanged += SizeChanged;
+            if (tabs.IsLoaded) Sync(tabs);
         }
     }
-    private static void Loaded(object sender, RoutedEventArgs e) => Update((RadioButton)sender, false);
-    private static void Selected(object sender, RoutedEventArgs e) => Update((RadioButton)sender, true);
-    private static void Update(RadioButton button, bool animate)
+
+    private static void Loaded(object sender, RoutedEventArgs e) => Sync((Panel)sender);
+    private static void SizeChanged(object sender, SizeChangedEventArgs e) => Sync((Panel)sender);
+
+    private static void Sync(Panel tabs)
     {
-        button.ApplyTemplate();
-        var selected = button.IsChecked == true;
-        if (button.Template.FindName("SelectionSurface", button) is FrameworkElement surface)
-            UiMotion.Fade(surface, selected ? 1 : 0, animate);
-        if (button.Template.FindName("SelectionLine", button) is FrameworkElement line
-            && line.RenderTransform is ScaleTransform scale)
-        {
-            if (scale.IsFrozen) line.RenderTransform = scale = scale.Clone();
-            UiMotion.To(scale, ScaleTransform.ScaleXProperty, selected ? 1 : .35, animate);
-        }
+        var selected = tabs.Children.OfType<RadioButton>().FirstOrDefault(button => button.IsChecked == true);
+        if (selected is not null) Move(tabs, selected, animate: false);
+    }
+
+    private static void Selected(object sender, RoutedEventArgs e)
+    {
+        var tabs = (Panel)sender;
+        if (e.OriginalSource is RadioButton button && tabs.Children.Contains(button))
+            Move(tabs, button, tabs.IsLoaded);
+    }
+
+    private static void Move(Panel tabs, RadioButton button, bool animate)
+    {
+        if (GetIndicator(tabs) is { } indicator
+            && VisualTreeHelper.GetParent(indicator) is FrameworkElement host)
+            SlidingHighlight.Move(indicator, button, host, animate, lightweight: true);
     }
 }

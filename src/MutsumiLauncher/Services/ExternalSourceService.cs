@@ -114,13 +114,35 @@ public static class ExternalSourceService
     /// </summary>
     public static string? CreateShadow(string root, string version, out string? error)
     {
-        error = null;
-
         try
         {
             SafePaths.FileName(version);
-            var source = SafePaths.ResolveFile(root, "versions/" + version);
+            root = Path.GetFullPath(root);
+            var dir = SafePaths.ResolveFile(GamePaths.VersionsDir, LinkPrefix + Sanitize(version));
+            using var sourceLease = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, root);
+            using var targetLease = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Exclusive, dir);
             using var operation = DataOperationGate.EnterOperation();
+            return CreateShadowCore(root, version, GamePaths.VersionsDir, Link, out error);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex, "create reference instance");
+            error = ex.Message;
+            return null;
+        }
+    }
+
+    internal static string? CreateShadowCore(string root, string version, string versionsDir,
+        Func<string, string, bool> createLink, out string? error)
+    {
+        error = null;
+        string? ownedInstanceDirectory = null;
+        var ownedAncestors = new List<string>();
+        try
+        {
+            SafePaths.FileName(version);
+            root = Path.GetFullPath(root);
+            var source = SafePaths.ResolveFile(root, "versions/" + version);
             var sourceJson = System.IO.Path.Combine(source, version + ".json");
 
             if (!File.Exists(sourceJson))
@@ -130,7 +152,8 @@ public static class ExternalSourceService
             }
 
             var instance = LinkPrefix + Sanitize(version);
-            var dir = System.IO.Path.Combine(GamePaths.VersionsDir, instance);
+            SafePaths.FileName(instance);
+            var dir = SafePaths.ResolveFile(versionsDir, instance);
 
             if (Directory.Exists(dir))
             {
@@ -138,49 +161,50 @@ public static class ExternalSourceService
                 return null;
             }
 
-            Directory.CreateDirectory(dir);
-
-            // 1. 版本 JSON：复制一份，名字换成实例名，内部 id 保持外部版本 id
+            // 先读取并验证完整继承链。循环、缺失父版本或坏 JSON 在写入任何影子文件前失败。
             var json = File.ReadAllText(sourceJson);
-            var document = JsonDocument.Parse(json);
-            File.WriteAllText(System.IO.Path.Combine(dir, instance + ".json"), json);
-
-            // 2. 补父版本（inheritsFrom）：本地没有的话，json 复制、jar 建链接
-            var ancestors = new List<string>();
-            var parent = document.RootElement.TryGetProperty("inheritsFrom", out var inherits)
-                ? inherits.GetString()
-                : null;
-
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("外部版本 JSON 必须是对象。");
+            var parentChain = new List<(string Id, string Json, string? Jar)>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { version };
+            var parent = ReadParent(document.RootElement);
             while (!string.IsNullOrWhiteSpace(parent))
             {
                 SafePaths.FileName(parent);
-                var localDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, parent);
+                if (!seen.Add(parent) || parentChain.Count >= 32)
+                    throw new InvalidDataException("外部版本继承循环或层数过多。");
+                var parentSource = SafePaths.ResolveFile(root, "versions/" + parent);
+                var parentJson = SafePaths.ResolveFile(parentSource, parent + ".json");
+                if (!File.Exists(parentJson))
+                    throw new FileNotFoundException($"缺少父版本 {parent}，无法引用。", parentJson);
+                var parentText = File.ReadAllText(parentJson);
+                using var parentDocument = JsonDocument.Parse(parentText);
+                if (parentDocument.RootElement.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException($"父版本 {parent} JSON 必须是对象。");
+                var parentJarPath = SafePaths.ResolveFile(parentSource, parent + ".jar");
+                parentChain.Add((parent, parentText, File.Exists(parentJarPath) ? parentJarPath : null));
+                parent = ReadParent(parentDocument.RootElement);
+            }
 
+            Directory.CreateDirectory(dir);
+            ownedInstanceDirectory = dir;
+            AtomicFile.WriteText(SafePaths.ResolveFile(dir, instance + ".json"), json);
+
+            // 补父版本只认本次实际创建的目录，回滚时不会碰已有本地实例。
+            var ancestors = new List<string>();
+            foreach (var ancestor in parentChain)
+            {
+                var localDir = ManifestPaths.VersionDirectory(versionsDir, ancestor.Id);
                 if (!Directory.Exists(localDir))
                 {
-                    var parentSource = System.IO.Path.Combine(root, "versions", parent);
-                    var parentJson = System.IO.Path.Combine(parentSource, parent + ".json");
-
-                    if (!File.Exists(parentJson))
-                    {
-                        error = $"缺少父版本 {parent}，无法引用。";
-                        DeleteSafely(dir);
-                        return null;
-                    }
-
                     Directory.CreateDirectory(localDir);
-                    File.Copy(parentJson, System.IO.Path.Combine(localDir, parent + ".json"), overwrite: false);
-
-                    var parentJar = System.IO.Path.Combine(parentSource, parent + ".jar");
-                    if (File.Exists(parentJar))
-                        Link(System.IO.Path.Combine(localDir, parent + ".jar"), parentJar);
-
-                    ancestors.Add(parent);
+                    ownedAncestors.Add(localDir);
+                    AtomicFile.WriteText(SafePaths.ResolveFile(localDir, ancestor.Id + ".json"), ancestor.Json);
+                    if (ancestor.Jar is not null && !createLink(SafePaths.ResolveFile(localDir, ancestor.Id + ".jar"), ancestor.Jar))
+                        throw new IOException("无法链接父版本客户端文件：" + ancestor.Id);
+                    ancestors.Add(ancestor.Id);
                 }
-
-                parent = JsonDocument.Parse(File.ReadAllText(System.IO.Path.Combine(
-                    System.IO.Path.Combine(root, "versions", parent), parent + ".json")))
-                    .RootElement.TryGetProperty("inheritsFrom", out var next) ? next.GetString() : null;
             }
 
             // 3. 先写标记（EnsureLinks 要靠它找来源），再建 mods / config / saves 的联接
@@ -191,10 +215,11 @@ public static class ExternalSourceService
                 CreatedAncestors = ancestors,
             };
 
-            File.WriteAllText(System.IO.Path.Combine(dir, MarkerName),
+            AtomicFile.WriteText(SafePaths.ResolveFile(dir, MarkerName),
                 JsonSerializer.Serialize(marker, new JsonSerializerOptions { WriteIndented = true }));
 
-            EnsureLinks(instance);
+            if (!EnsureLinksCore(instance, versionsDir, root, version, createLink))
+                throw new IOException("创建外部实例目录链接失败。");
 
             AppLog.Info($"reference instance created: {instance} -> {source}");
             return instance;
@@ -203,8 +228,46 @@ public static class ExternalSourceService
         {
             AppLog.Error(ex, "create reference instance");
             error = ex.Message;
+            if (ownedInstanceDirectory is not null)
+                try { DeleteSafely(ownedInstanceDirectory); } catch (Exception cleanup) { AppLog.Error(cleanup, "rollback reference instance"); }
+            foreach (var ancestor in ownedAncestors.AsEnumerable().Reverse())
+                try { DeleteSafely(ancestor); } catch (Exception cleanup) { AppLog.Error(cleanup, "rollback reference ancestor"); }
             return null;
         }
+    }
+
+    private static string? ReadParent(JsonElement document)
+    {
+        if (!document.TryGetProperty("inheritsFrom", out var inherits)) return null;
+        if (inherits.ValueKind == JsonValueKind.Null) return null;
+        if (inherits.ValueKind != JsonValueKind.String)
+            throw new InvalidDataException("inheritsFrom 必须是文本。");
+        return inherits.GetString();
+    }
+
+    internal static bool IsAncestorUsed(string versionsDir, string ancestor)
+    {
+        foreach (var other in Directory.EnumerateDirectories(versionsDir))
+        {
+            var otherName = System.IO.Path.GetFileName(other);
+            var profile = System.IO.Path.Combine(other, otherName + ".json");
+            if (!File.Exists(profile)) continue;
+
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(profile));
+                if (document.RootElement.ValueKind == JsonValueKind.Object
+                    && string.Equals(ReadParent(document.RootElement), ancestor, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+                                       or InvalidDataException or InvalidOperationException)
+            {
+                AppLog.Error(ex, "inspect version inheritance " + profile);
+            }
+        }
+
+        return false;
     }
 
     /// <summary>断开所有引用实例（卸载前调用）。返回处理了几个。</summary>
@@ -246,12 +309,18 @@ public static class ExternalSourceService
             }
 
             var marker = ReadMarker(dir);
+            if (marker is null)
+            {
+                error = "引用标记无效，已保留实例目录以避免误删数据。";
+                return false;
+            }
 
             // 先把 junction 拆掉：递归删除有可能跟着联接进到外部目录，把玩家的东西删了
             foreach (var name in new[] { "mods", "config", "saves", "resourcepacks", "shaderpacks" })
             {
                 var link = System.IO.Path.Combine(dir, name);
-                if (IsJunction(link)) Unlink(link);
+                if (IsJunction(link) && !Unlink(link))
+                    throw new IOException("无法安全断开外部目录链接：" + name);
             }
 
             var versionJar = System.IO.Path.Combine(dir, instance + ".jar");
@@ -266,19 +335,21 @@ public static class ExternalSourceService
                 if (!Directory.Exists(ancestorDir)) continue;
 
                 // 还有别的实例依赖它就不删
-                var used = Directory.EnumerateDirectories(GamePaths.VersionsDir)
-                    .Any(other => File.ReadAllText(System.IO.Path.Combine(other, System.IO.Path.GetFileName(other) + ".json"))
-                        .Contains($"\"{ancestor}\"", StringComparison.Ordinal));
+                var used = IsAncestorUsed(GamePaths.VersionsDir, ancestor);
 
                 if (used) continue;
 
                 try
                 {
                     using var ancestorLease = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Exclusive, ancestorDir);
+                    // 只清理影子创建时拥有的 profile / client 引用；游戏或用户后来放入的其它文件必须留下。
+                    var ancestorJson = SafePaths.ResolveFile(ancestorDir, ancestor + ".json");
+                    if (File.Exists(ancestorJson)) File.Delete(ancestorJson);
                     var jar = System.IO.Path.Combine(ancestorDir, ancestor + ".jar");
+                    // 该目录由本服务本次创建；删除硬链接本身不会删除外部源文件。
                     if (File.Exists(jar)) File.Delete(jar);
-
-                    Directory.Delete(ancestorDir, recursive: true);
+                    // 不递归：后来新增的文件会让目录保持原样。
+                    Directory.Delete(ancestorDir, recursive: false);
                 }
                 catch (Exception ex)
                 {
@@ -401,63 +472,56 @@ public static class ExternalSourceService
         {
             var reference = GetReference(instance);
             if (reference is null) return;
-
-            var dir = System.IO.Path.Combine(GamePaths.VersionsDir, instance);
-            var versionDir = System.IO.Path.Combine(reference.Root, "versions", reference.Version);
-
-            foreach (var name in new[] { "mods", "config", "saves", "resourcepacks", "shaderpacks" })
-            {
-                var link = System.IO.Path.Combine(dir, name);
-                var target = PickLinkTarget(versionDir, reference.Root, name);
-
-                if (target is null) continue;
-
-                // 已经有联接：指向的目录是空的、而另一个候选里有东西 → 换过去
-                if (Directory.Exists(link))
-                {
-                    if (!IsJunction(link)) continue;            // 本地真实目录，别动
-
-                    var current = CurrentLinkTarget(link);
-                    if (current is not null &&
-                        string.Equals(System.IO.Path.GetFullPath(current), System.IO.Path.GetFullPath(target),
-                            StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    if (current is not null && HasContent(current) && !HasContent(target)) continue;
-
-                    Unlink(link);
-
-                    if (!Directory.Exists(link)) Link(link, target);
-                    continue;
-                }
-
-                Link(link, target);
-            }
-
-            // 设置文件：外部有就复制一份过来（第一份本地，之后游戏自己改）
-            foreach (var file in new[] { "options.txt", "servers.dat" })
-            {
-                var local = System.IO.Path.Combine(dir, file);
-                if (System.IO.File.Exists(local)) continue;
-
-                var external = System.IO.Path.Combine(versionDir, file);
-                if (!System.IO.File.Exists(external)) external = System.IO.Path.Combine(reference.Root, file);
-                if (!System.IO.File.Exists(external)) continue;
-
-                try
-                {
-                    System.IO.File.Copy(external, local, overwrite: false);
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Error(ex, "copy " + file);
-                }
-            }
+            using var operation = DataOperationGate.EnterOperation();
+            var dir = SafePaths.ResolveFile(GamePaths.VersionsDir, SafePaths.FileName(instance));
+            using var lease = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use,
+                dir, reference.Root, Path.Combine(reference.Root, "versions", reference.Version));
+            EnsureLinksCore(instance, GamePaths.VersionsDir, reference.Root, reference.Version, Link);
         }
         catch (Exception ex)
         {
             AppLog.Error(ex, "ensure reference links");
         }
+    }
+
+    private static bool EnsureLinksCore(string instance, string versionsDir, string root, string version,
+        Func<string, string, bool> createLink)
+    {
+        var complete = true;
+        var dir = SafePaths.ResolveFile(versionsDir, SafePaths.FileName(instance));
+        var versionDir = SafePaths.ResolveFile(root, "versions/" + SafePaths.FileName(version));
+
+        foreach (var name in new[] { "mods", "config", "saves", "resourcepacks", "shaderpacks" })
+        {
+            var link = SafePaths.ResolveFile(dir, name);
+            var target = PickLinkTarget(versionDir, root, name);
+
+            if (target is null) continue;
+
+            if (Directory.Exists(link))
+            {
+                if (!IsJunction(link)) continue;
+                var current = CurrentLinkTarget(link);
+                if (current is not null && string.Equals(Path.GetFullPath(current), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase)) continue;
+                if (current is not null && HasContent(current) && !HasContent(target)) continue;
+                if (!Unlink(link) || Directory.Exists(link)) { complete = false; continue; }
+            }
+            if (!Directory.Exists(link) && !createLink(link, target)) complete = false;
+            else if (!Directory.Exists(link)) complete = false;
+        }
+
+        foreach (var file in new[] { "options.txt", "servers.dat" })
+        {
+            var local = SafePaths.ResolveFile(dir, file);
+            if (File.Exists(local)) continue;
+            var external = SafePaths.ResolveFile(versionDir, file);
+            if (!File.Exists(external)) external = SafePaths.ResolveFile(root, file);
+            if (!File.Exists(external)) continue;
+            try { File.Copy(external, local, overwrite: false); }
+            catch (IOException) when (File.Exists(local)) { }
+            catch (Exception ex) { AppLog.Error(ex, "copy " + file); complete = false; }
+        }
+        return complete;
     }
 
     /// <summary>
@@ -491,38 +555,24 @@ public static class ExternalSourceService
     /// </summary>
     private static void DeleteSafely(string dir)
     {
-        if (!Directory.Exists(dir)) return;
+        if (!Directory.Exists(dir))
+        {
+            if (File.Exists(dir)) File.Delete(dir);
+            return;
+        }
 
         foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
         {
-            try
+            var attributes = File.GetAttributes(entry);
+            if (attributes.HasFlag(FileAttributes.ReparsePoint))
             {
-                var attributes = System.IO.File.GetAttributes(entry);
-
-                if (attributes.HasFlag(FileAttributes.ReparsePoint))
-                {
-                    // 联接 / 符号链接：只删链接
-                    Directory.Delete(entry);
-                    continue;
-                }
-
-                if (Directory.Exists(entry)) DeleteSafely(entry);
-                else System.IO.File.Delete(entry);
+                if (Directory.Exists(entry)) Directory.Delete(entry);
+                else File.Delete(entry);
             }
-            catch (Exception ex)
-            {
-                AppLog.Error(ex, "delete " + entry);
-            }
+            else if (Directory.Exists(entry)) DeleteSafely(entry);
+            else File.Delete(entry);
         }
-
-        try
-        {
-            Directory.Delete(dir);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "delete dir " + dir);
-        }
+        Directory.Delete(dir);
     }
 
     private static bool HasContent(string dir)
@@ -581,11 +631,16 @@ public static class ExternalSourceService
     }
 
     /// <summary>建目录联接（junction），不需要管理员权限，删链接不会影响目标。</summary>
-    private static void Link(string link, string target)
+    private static bool Link(string link, string target)
     {
         try
         {
-            if (Directory.Exists(link) || File.Exists(link)) return;
+            var directoryTarget = Directory.Exists(target);
+            var fileTarget = File.Exists(target);
+            if (!directoryTarget && !fileTarget) return false;
+            if (Directory.Exists(link)) return directoryTarget && IsJunction(link) && string.Equals(Path.GetFullPath(CurrentLinkTarget(link) ?? ""), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase);
+            if (File.Exists(link)) return false;
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(link))!);
 
             var info = new ProcessStartInfo("cmd.exe")
             {
@@ -597,39 +652,47 @@ public static class ExternalSourceService
 
             info.ArgumentList.Add("/c");
             info.ArgumentList.Add("mklink");
-            info.ArgumentList.Add("/J");
+            info.ArgumentList.Add(directoryTarget ? "/J" : "/H");
             info.ArgumentList.Add(link);
             info.ArgumentList.Add(target);
 
             using var process = Process.Start(info);
-            process?.WaitForExit(5000);
+            if (process is null || !process.WaitForExit(5000))
+            {
+                try { process?.Kill(true); } catch { }
+                return false;
+            }
 
             if (!Directory.Exists(link))
             {
-                // mklink 失败（极少见）：再试一次 .NET 的目录符号链接
-                try
+                if (directoryTarget)
                 {
-                    Directory.CreateSymbolicLink(link, target);
+                    try { Directory.CreateSymbolicLink(link, target); }
+                    catch (Exception ex) { AppLog.Error(ex, "create link fallback " + link); }
                 }
-                catch (Exception ex)
+                else if (!File.Exists(link))
                 {
-                    AppLog.Error(ex, "create link fallback " + link);
+                    try { File.CreateSymbolicLink(link, target); }
+                    catch (Exception ex) { AppLog.Error(ex, "create file link fallback " + link); }
                 }
             }
 
-            if (Directory.Exists(link)) AppLog.Info($"reference link: {link} -> {target}");
-            else AppLog.Error(new IOException("link failed"), $"reference link {link} -> {target}");
+            if (directoryTarget && Directory.Exists(link) || fileTarget && File.Exists(link)) { AppLog.Info($"reference link: {link} -> {target}"); return true; }
+            AppLog.Error(new IOException("link failed"), $"reference link {link} -> {target}"); return false;
         }
         catch (Exception ex)
         {
             AppLog.Error(ex, "create junction " + link);
+            return false;
         }
     }
 
-    private static void Unlink(string link)
+    private static bool Unlink(string link)
     {
         try
         {
+            if (!Directory.Exists(link) && !File.Exists(link)) return true;
+            if (!IsJunction(link)) return false;
             var info = new ProcessStartInfo("cmd.exe")
             {
                 UseShellExecute = false,
@@ -643,11 +706,17 @@ public static class ExternalSourceService
             info.ArgumentList.Add(link);
 
             using var process = Process.Start(info);
-            process?.WaitForExit(5000);
+            if (process is null || !process.WaitForExit(5000))
+            {
+                try { process?.Kill(true); } catch { }
+                return false;
+            }
+            return !Directory.Exists(link) && !File.Exists(link);
         }
         catch (Exception ex)
         {
             AppLog.Error(ex, "remove junction " + link);
+            return false;
         }
     }
 

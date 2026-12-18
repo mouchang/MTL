@@ -7,6 +7,37 @@
     <!-- 图标按显示尺寸解码，避免把 512×512 原图整张解进内存 -->
     <services:IconSourceConverter x:Key="IconSource" />
 
+    <!-- 无系统标题栏的模态浮层共享窗口框架 -->
+    <Style x:Key="FloatingDialogWindow" TargetType="Window">
+        <Setter Property="WindowStyle" Value="None" />
+        <Setter Property="AllowsTransparency" Value="True" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="ResizeMode" Value="NoResize" />
+        <Setter Property="ShowInTaskbar" Value="False" />
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
+    </Style>
+
+    <Style x:Key="FloatingDialogAlignedWindow" TargetType="Window" BasedOn="{StaticResource FloatingDialogWindow}">
+        <Setter Property="TextOptions.TextFormattingMode" Value="Ideal" />
+        <Setter Property="TextOptions.TextRenderingMode" Value="Grayscale" />
+        <Setter Property="UseLayoutRounding" Value="True" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+    </Style>
+
+    <Style x:Key="FloatingDialogSurface" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource SurfaceFloat}" />
+        <Setter Property="CornerRadius" Value="18" />
+    </Style>
+
+    <Style x:Key="FloatingDialogCard" TargetType="Border" BasedOn="{StaticResource FloatingDialogSurface}">
+        <Setter Property="Effect">
+            <Setter.Value>
+                <DropShadowEffect BlurRadius="30" ShadowDepth="6" Direction="270"
+                                  Opacity="0.25" Color="{DynamicResource ShadowColor}" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- ============ 文本 ============ -->
     <Style x:Key="H1" TargetType="TextBlock">
         <Setter Property="FontSize" Value="22" />
@@ -116,7 +147,6 @@
 
     <!-- ============ 顶部导航 ============ -->
     <Style x:Key="NavTab" TargetType="RadioButton">
-        <Setter Property="controls:PrimaryNavigationMotion.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Foreground" Value="{DynamicResource Ink}" />
         <Setter Property="FontSize" Value="16" />
@@ -126,25 +156,15 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Grid Background="Transparent">
-                        <Border x:Name="SelectionSurface" Background="{DynamicResource AccentWash}"
-                                CornerRadius="12" Opacity="0" IsHitTestVisible="False" />
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="12" Padding="18,0">
-                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
-                        </Border>
-                        <Border x:Name="SelectionLine" Height="2" Width="22" CornerRadius="1"
-                                Background="{DynamicResource AccentDeep}" VerticalAlignment="Bottom" Margin="0,0,0,3"
-                                RenderTransformOrigin="0.5,0.5" Opacity="0">
-                            <Border.RenderTransform><ScaleTransform ScaleX="0.35" /></Border.RenderTransform>
-                        </Border>
-                    </Grid>
+                    <Border x:Name="Bd" Background="Transparent" CornerRadius="12" Padding="18,0">
+                        <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
+                    </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="#0D000000" />
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter Property="Foreground" Value="{DynamicResource InkStrong}" />
-                            <Setter TargetName="SelectionLine" Property="Opacity" Value="1" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -153,6 +173,17 @@
     </Style>
 
     <!-- ============ 侧栏 ============ -->
+    <Thickness x:Key="MainSidebarPageMargin">18,2,18,18</Thickness>
+    <GridLength x:Key="MainSidebarColumnWidth">300</GridLength>
+    <Style x:Key="MainSidebar" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource AvatarCard}" />
+        <Setter Property="CornerRadius" Value="20" />
+        <Setter Property="BorderBrush" Value="{DynamicResource PanelBorderSoft}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="12" />
+        <Setter Property="Margin" Value="0,0,16,0" />
+    </Style>
+
     <Style x:Key="SidebarItem" TargetType="RadioButton">
         <Setter Property="controls:ButtonInteraction.Enabled" Value="True" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />

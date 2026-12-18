@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace MutsumiLauncher.Services;
@@ -34,17 +35,24 @@ internal static class ConfigurationStore
             if (confirmRecovery?.Invoke($"配置损坏：{path}\n可从经过验证的快照恢复：{recovery}\n恢复可能回到上次保存的状态。是否恢复？") != true)
                 throw new ConfigurationPersistenceException($"已停止加载配置，原文件未修改：{path}", ex);
 
-            // 在备份/写入前先序列化：DPAPI 不可用时原文件仍保持原样。
-            var json = JsonSerializer.Serialize(recovered, new JsonSerializerOptions { WriteIndented = true });
-
-            // 原文件可能包含旧版明文凭据，隔离副本整体用当前用户 DPAPI 加密。
-            if (File.Exists(path))
+            try
             {
-                var quarantine = path + ".corrupt-" + Guid.NewGuid().ToString("N") + ".dpapi";
-                AtomicFile.WriteText(quarantine, SecretProtection.Protect(File.ReadAllText(path)));
+                // 在备份/写入前先序列化：DPAPI 不可用时原文件仍保持原样。
+                var json = JsonSerializer.Serialize(recovered, new JsonSerializerOptions { WriteIndented = true });
+
+                // 原文件可能包含旧版明文凭据，隔离副本整体用当前用户 DPAPI 加密。
+                if (File.Exists(path))
+                {
+                    var quarantine = path + ".corrupt-" + Guid.NewGuid().ToString("N") + ".dpapi";
+                    AtomicFile.WriteText(quarantine, SecretProtection.Protect(File.ReadAllText(path)));
+                }
+                AtomicFile.WriteText(path, json);
+                return recovered;
             }
-            AtomicFile.WriteText(path, json);
-            return recovered;
+            catch (Exception writeError) when (writeError is IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                throw new ConfigurationPersistenceException($"无法写入恢复配置，原文件和恢复快照未更改。\n{path}\n{writeError.Message}", writeError);
+            }
         }
     }
 

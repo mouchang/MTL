@@ -4,18 +4,17 @@
              xmlns:controls="clr-namespace:MutsumiLauncher.Controls"
              FontFamily="{StaticResource UiFont}">
 
-    <Grid>
+    <Grid Margin="{StaticResource MainSidebarPageMargin}">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="184" />
+            <ColumnDefinition Width="{StaticResource MainSidebarColumnWidth}" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
         <!-- ============ 左侧分类 ============ -->
-        <Border Background="{DynamicResource SidebarBg}" CornerRadius="18" Padding="10"
-                VerticalAlignment="Top" Margin="0,4,0,0">
+        <Border Style="{StaticResource MainSidebar}">
             <Grid>
                 <!-- 选中高亮：和版本设置侧栏同款 -->
-                <Border x:Name="NavIndicator" Height="52" Width="164"
+                <Border x:Name="NavIndicator" Height="52"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
                         CornerRadius="14" Background="{DynamicResource AccentWash}"
                         IsHitTestVisible="False" Opacity="0">
@@ -61,7 +60,7 @@
         </Border>
 
         <!-- ============ 右侧内容 ============ -->
-        <Grid Grid.Column="1" Margin="16,4,0,0">
+        <Grid Grid.Column="1">
             <ScrollViewer x:Name="BasicScroll" VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="0,0,4,20" MaxWidth="760" HorizontalAlignment="Left"
