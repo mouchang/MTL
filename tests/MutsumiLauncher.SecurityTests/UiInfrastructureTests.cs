@@ -446,7 +446,7 @@ internal static class UiInfrastructureTests
 
             launch.IsChecked = true;
             download.IsChecked = true;
-            Pump(UiMotion.SelectionMilliseconds + 150);
+            Pump(Math.Max(UiMotion.SelectionMilliseconds, PrimaryNavigationMotion.SelectionMilliseconds) + 150);
             Assert(download.IsChecked == true && !position.HasAnimatedProperties
                 && position.X == VisualTreeHelper.GetOffset(download).X
                 && indicator.ActualWidth == download.ActualWidth);

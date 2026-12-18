@@ -56,16 +56,15 @@
                                 </Grid.RenderTransform>
 
                                 <Border x:Name="NavTrack" CornerRadius="16" Padding="4"
-                                        Background="{DynamicResource AccentTint}"
-                                        BorderBrush="{DynamicResource AccentWash}" BorderThickness="1">
+                                        Background="{DynamicResource AccentTint}">
                                     <Grid x:Name="NavTrackHost">
                                         <Border x:Name="NavSelection" HorizontalAlignment="Left" VerticalAlignment="Top"
                                                 CornerRadius="12" Background="{DynamicResource SurfaceSolid}"
                                                 BorderBrush="{DynamicResource WindowBorder}" BorderThickness="1"
                                                 IsHitTestVisible="False" Opacity="0">
                                             <Border.Effect>
-                                                <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270"
-                                                                  Opacity="0.2" Color="{DynamicResource ShadowColor}" />
+                                                <DropShadowEffect BlurRadius="8" ShadowDepth="1" Direction="270"
+                                                                  Opacity="0.16" Color="{DynamicResource ShadowColor}" />
                                             </Border.Effect>
                                         </Border>
 

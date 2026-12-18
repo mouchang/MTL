@@ -92,8 +92,8 @@ public static class UiMotion
     {
         animate &= element.IsVisible && PresentationSource.FromVisual(element) is not null;
         element.BeginAnimation(UIElement.OpacityProperty, null);
-        element.Opacity = animate && Enabled ? .55 : 1;
-        Fade(element, 1, animate, 200);
+        element.Opacity = animate && Enabled ? .8 : 1;
+        Fade(element, 1, animate, 240);
 
         if (element.RenderTransform is not TranslateTransform slide)
             element.RenderTransform = slide = new TranslateTransform();
@@ -104,7 +104,7 @@ public static class UiMotion
         slide.BeginAnimation(TranslateTransform.YProperty, null);
         slide.X = animate && Enabled ? fromX : 0;
         slide.Y = 0;
-        To(slide, TranslateTransform.XProperty, 0, animate, 200,
+        To(slide, TranslateTransform.XProperty, 0, animate, 240,
             easing: new QuinticEase { EasingMode = EasingMode.EaseOut });
     }
 

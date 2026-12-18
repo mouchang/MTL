@@ -9,7 +9,7 @@ namespace MutsumiLauncher.Controls;
 public static class PrimaryNavigationMotion
 {
     /// <summary>顶部导航选中态的滑动时长（比侧栏普通切换稍长，给「弹簧」留出回稳的时间）。</summary>
-    public const int SelectionMilliseconds = 300;
+    public const int SelectionMilliseconds = 320;
 
     public static readonly DependencyProperty IndicatorProperty = DependencyProperty.RegisterAttached(
         "Indicator", typeof(Border), typeof(PrimaryNavigationMotion), new PropertyMetadata(null, Changed));
@@ -46,8 +46,15 @@ public static class PrimaryNavigationMotion
     private static void Selected(object sender, RoutedEventArgs e)
     {
         var tabs = (Panel)sender;
-        if (e.OriginalSource is RadioButton button && tabs.Children.Contains(button))
-            Move(tabs, button, tabs.IsLoaded);
+        if (e.OriginalSource is not RadioButton button || !tabs.Children.Contains(button)) return;
+
+        Move(tabs, button, tabs.IsLoaded);
+
+        // 选中的文字不是瞬间换色：轻轻「显影」一下，避免颜色跳变的突兀感
+        if (!tabs.IsLoaded) return;
+        button.BeginAnimation(UIElement.OpacityProperty, null);
+        button.Opacity = .55;
+        UiMotion.Fade(button, 1, true, 180);
     }
 
     private static void Move(Panel tabs, RadioButton button, bool animate)
@@ -56,6 +63,6 @@ public static class PrimaryNavigationMotion
             && VisualTreeHelper.GetParent(indicator) is FrameworkElement host)
             SlidingHighlight.Move(indicator, button, host, animate, lightweight: true,
                 milliseconds: SelectionMilliseconds,
-                easing: new BackEase { Amplitude = 0.1, EasingMode = EasingMode.EaseOut });
+                easing: new QuinticEase { EasingMode = EasingMode.EaseOut });
     }
 }

@@ -3,6 +3,19 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5-beta.2] - 2026-12-18
+
+### 更新内容
+
+- 顶栏导航动效调柔：去掉弹性回弹，改为 320ms 五阶缓出；选中文字轻淡入
+- 底轨去掉描边、滑块投影减弱，观感更轻
+- 页面切换淡化幅度减小（0.55 → 0.8），位移 18 → 12px，时长 200 → 240ms
+
+### 技术实现
+
+- `PrimaryNavigationMotion`：`BackEase` → `QuinticEase.EaseOut`，`SelectionMilliseconds` 300 → 320；Checked 后对选中页签做 180ms 的 Opacity 淡入（从 0.55 到 1）
+- `UiMotion.EnterHorizontal`：起始不透明度 0.8、240ms
+
 ## [1.1.5-beta.1] - 2026-12-18
 
 ### 更新内容

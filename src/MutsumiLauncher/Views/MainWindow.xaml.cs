@@ -143,7 +143,7 @@ public partial class MainWindow : Window
             var previousIndex = Array.IndexOf(MainPages, previous);
             var nextIndex = Array.IndexOf(MainPages, key);
             var fromX = previousIndex >= 0 && nextIndex >= 0 && previousIndex != nextIndex
-                ? (nextIndex > previousIndex ? 18 : -18)
+                ? (nextIndex > previousIndex ? 12 : -12)
                 : 0;
             Controls.UiMotion.EnterHorizontal(PageHost, animate, fromX);
         }
