@@ -17,7 +17,8 @@ public static class UiMotion
         && (RenderCapability.Tier >> 16) > 0;
 
     public static void To(Animatable target, DependencyProperty property, double value,
-        bool animate = true, int milliseconds = SelectionMilliseconds, Action? completed = null, bool lightweight = false)
+        bool animate = true, int milliseconds = SelectionMilliseconds, Action? completed = null, bool lightweight = false,
+        EasingFunctionBase? easing = null)
     {
         var versions = Versions.GetOrCreateValue(target);
         var version = versions.GetValueOrDefault(property) + 1;
@@ -32,7 +33,7 @@ public static class UiMotion
         }
         var animation = new DoubleAnimation(from, value, TimeSpan.FromMilliseconds(milliseconds))
         {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            EasingFunction = easing ?? new CubicEase { EasingMode = EasingMode.EaseOut },
         };
         animation.Completed += (_, _) =>
         {
@@ -79,9 +80,32 @@ public static class UiMotion
             element.RenderTransform = slide = new TranslateTransform();
         else if (slide.IsFrozen)
             element.RenderTransform = slide = slide.Clone();
+        slide.BeginAnimation(TranslateTransform.XProperty, null);
+        slide.X = 0;
         slide.BeginAnimation(TranslateTransform.YProperty, null);
         slide.Y = animate && Enabled ? slideDistance : 0;
         To(slide, TranslateTransform.YProperty, 0, animate, PageMilliseconds);
+    }
+
+    /// <summary>按导航方向横向进入：新页面从一侧轻滑入位。</summary>
+    public static void EnterHorizontal(FrameworkElement element, bool animate = true, double fromX = 0)
+    {
+        animate &= element.IsVisible && PresentationSource.FromVisual(element) is not null;
+        element.BeginAnimation(UIElement.OpacityProperty, null);
+        element.Opacity = animate && Enabled ? .55 : 1;
+        Fade(element, 1, animate, 200);
+
+        if (element.RenderTransform is not TranslateTransform slide)
+            element.RenderTransform = slide = new TranslateTransform();
+        else if (slide.IsFrozen)
+            element.RenderTransform = slide = slide.Clone();
+
+        slide.BeginAnimation(TranslateTransform.XProperty, null);
+        slide.BeginAnimation(TranslateTransform.YProperty, null);
+        slide.X = animate && Enabled ? fromX : 0;
+        slide.Y = 0;
+        To(slide, TranslateTransform.XProperty, 0, animate, 200,
+            easing: new QuinticEase { EasingMode = EasingMode.EaseOut });
     }
 
     public static void Show(FrameworkElement element, TranslateTransform slide, bool vertical = false)

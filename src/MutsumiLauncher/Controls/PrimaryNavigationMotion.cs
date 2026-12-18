@@ -1,12 +1,16 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 
 namespace MutsumiLauncher.Controls;
 
 /// <summary>让顶栏按钮共用一块选中高亮；按键和鼠标走同一条选中事件。</summary>
 public static class PrimaryNavigationMotion
 {
+    /// <summary>顶部导航选中态的滑动时长（比侧栏普通切换稍长，给「弹簧」留出回稳的时间）。</summary>
+    public const int SelectionMilliseconds = 300;
+
     public static readonly DependencyProperty IndicatorProperty = DependencyProperty.RegisterAttached(
         "Indicator", typeof(Border), typeof(PrimaryNavigationMotion), new PropertyMetadata(null, Changed));
     public static Border? GetIndicator(DependencyObject obj) => (Border?)obj.GetValue(IndicatorProperty);
@@ -50,6 +54,8 @@ public static class PrimaryNavigationMotion
     {
         if (GetIndicator(tabs) is { } indicator
             && VisualTreeHelper.GetParent(indicator) is FrameworkElement host)
-            SlidingHighlight.Move(indicator, button, host, animate, lightweight: true);
+            SlidingHighlight.Move(indicator, button, host, animate, lightweight: true,
+                milliseconds: SelectionMilliseconds,
+                easing: new BackEase { Amplitude = 0.1, EasingMode = EasingMode.EaseOut });
     }
 }

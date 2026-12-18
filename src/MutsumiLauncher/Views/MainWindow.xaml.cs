@@ -13,9 +13,10 @@ public partial class MainWindow : Window
 {
     private readonly Controls.PageRegistry _pages = new();
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(2.4) };
+    private static readonly string[] MainPages = ["launch", "download", "settings"];
     private readonly DispatcherTimer _navCollapseTimer = new()
     {
-        Interval = TimeSpan.FromMilliseconds(Controls.UiMotion.SelectionMilliseconds + 60),
+        Interval = TimeSpan.FromMilliseconds(Controls.PrimaryNavigationMotion.SelectionMilliseconds + 40),
     };
     private readonly Controls.UiRefreshQueue _downloadRefresh;
     private bool _suppressNav;
@@ -103,6 +104,7 @@ public partial class MainWindow : Window
     {
         if (!_pages.TryCreate(key, out var page) || page is null) return;
 
+        var previous = _currentPage;
         _currentPage = key;
 
         _suppressNav = true;
@@ -131,8 +133,20 @@ public partial class MainWindow : Window
             community.ClearJumpTarget();
         }
 
-        // 下载与设置的侧栏共用同一位置，切页时保持这个锚点不动。
-        Controls.UiMotion.Enter(PageHost, animate, slideDistance: key == "launch" ? 6 : 0);
+        // 切换方向跟随顶栏页签顺序：新页面从那一侧轻滑进来（共享轴过渡）。
+        if (key == "launch")
+        {
+            Controls.UiMotion.Enter(PageHost, animate, slideDistance: 6);
+        }
+        else
+        {
+            var previousIndex = Array.IndexOf(MainPages, previous);
+            var nextIndex = Array.IndexOf(MainPages, key);
+            var fromX = previousIndex >= 0 && nextIndex >= 0 && previousIndex != nextIndex
+                ? (nextIndex > previousIndex ? 18 : -18)
+                : 0;
+            Controls.UiMotion.EnterHorizontal(PageHost, animate, fromX);
+        }
 
         UpdateDownloadFloater();
     }
