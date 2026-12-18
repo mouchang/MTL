@@ -54,6 +54,44 @@ internal static class InstallationReliabilityTests
         JavaRuntime Runtime(int major) => new() { ExecutablePath = "fixture", Home = "fixture", Version = major.ToString(), Major = major, Source = "fixture" };
         check("Java 不退回低于要求版本", () => Assert(JavaSelector.Select([Runtime(8), Runtime(17)], 21) is null));
         check("Java 选择最接近的合格版本", () => Assert(JavaSelector.Select([Runtime(25), Runtime(17), Runtime(21)], 17)?.Major == 17 && JavaSelector.Select([Runtime(25), Runtime(21)], 17)?.Major == 21));
+        {
+            const string index = """
+            {
+              "windows-x64": {
+                "java-runtime-alpha": [{"version":{"name":"16.0.1.9.1"},"manifest":{"sha1":"aa","url":"https://piston-meta.mojang.com/a"}}],
+                "java-runtime-gamma": [{"version":{"name":"17.0.21.1-1"},"manifest":{"sha1":"bb","url":"https://piston-meta.mojang.com/b"}}],
+                "java-runtime-gamma-snapshot": [{"version":{"name":"17.0.22-snapshot"},"manifest":{"sha1":"cc","url":"https://piston-meta.mojang.com/c"}}],
+                "jre-legacy": [{"version":{"name":"8u51-cacert462b08"},"manifest":{"sha1":"dd","url":"https://piston-meta.mojang.com/d"}}],
+                "minecraft-java-exe": [{"version":{"name":"14"},"manifest":{"sha1":"ee","url":"https://piston-meta.mojang.com/e"}}]
+              }
+            }
+            """;
+
+            check("Mojang Java 运行时按主版本选组件", () =>
+            {
+                Assert(JavaRuntimeService.SelectMojangComponent(index, 17)?.Name == "java-runtime-gamma");
+                Assert(JavaRuntimeService.SelectMojangComponent(index, 16)?.Name == "java-runtime-alpha");
+                Assert(JavaRuntimeService.SelectMojangComponent(index, 8)?.Name == "jre-legacy");
+                Assert(JavaRuntimeService.SelectMojangComponent(index, 21) is null);
+            });
+
+            check("Mojang 运行时文件清单解析与校验", () =>
+            {
+                const string manifest = """
+                {"files":{
+                  "bin":{"type":"directory"},
+                  "bin/java.exe":{"type":"file","downloads":{"raw":{"sha1":"0123456789abcdef0123456789abcdef01234567","size":12,"url":"https://piston-data.mojang.com/x/java.exe"}}}
+                }}
+                """;
+                var files = JavaRuntimeService.ParseMojangRuntimeFiles(manifest);
+                Assert(files.Count == 1 && files[0].Path == "bin/java.exe" && files[0].Size == 12);
+
+                var rejected = false;
+                try { JavaRuntimeService.ParseMojangRuntimeFiles(manifest.Replace("https://", "http://")); }
+                catch (InvalidDataException) { rejected = true; }
+                Assert(rejected);
+            });
+        }
         Test("Java 选择入口尊重预取消", async () =>
         {
             using var cts = new CancellationTokenSource(); cts.Cancel();

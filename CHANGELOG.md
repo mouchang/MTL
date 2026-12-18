@@ -3,6 +3,20 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5-beta.3] - 2026-12-18
+
+### 更新内容
+
+- 没有合适 Java 时改为从 Mojang 官方 Java 运行时清单（BMCLAPI 镜像）下载，替代原来的 Adoptium 源
+- 按文件逐个校验 SHA-1，已存在且校验通过的跳过；下载失败 / 取消会清掉半成品
+
+### 技术实现
+
+- `JavaRuntimeService.EnsureAsync` 改走 `EnsureMojangAsync`：`DownloadSources.JavaRuntimeIndexAsync` 取 all.json（按列表源偏好排序）
+- `SelectMojangComponent` 按主版本匹配组件（16 → alpha、17 → gamma/beta、21 → delta、25 → epsilon、8 → jre-legacy），再取 manifest
+- `ParseMojangRuntimeFiles` 解析文件清单；文件走 `DownloadSources.JavaRuntimeFile` 的官方 / BMCLAPI 双源，4 路并发下载
+- 相同 SHA-1 的重复文件只下载一次再复制；下载完成用 `ValidateRuntimeAsync` 实际运行验证后才提交
+
 ## [1.1.5-beta.2] - 2026-12-18
 
 ### 更新内容

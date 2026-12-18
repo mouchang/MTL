@@ -116,6 +116,39 @@ public static class DownloadSources
             ListMode);
     }
 
+    /// <summary>Mojang Java 运行时索引（all.json）：官方 / BMCLAPI 镜像。</summary>
+    public const string JavaRuntimeIndex =
+        "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+
+    public const string JavaRuntimeIndexMirror =
+        "https://bmclapi2.bangbang93.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+
+    /// <summary>Java 运行时索引的下载源（按列表源偏好 / 测速排序）。</summary>
+    public static async Task<IReadOnlyList<DownloadEndpoint>> JavaRuntimeIndexAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureProbeAsync(cancellationToken);
+        return Order(
+            new DownloadEndpoint(JavaRuntimeIndex, 20),
+            new DownloadEndpoint(JavaRuntimeIndexMirror, 20),
+            ListMode);
+    }
+
+    /// <summary>Java 运行时文件：把 Mojang 主机替换成 BMCLAPI 镜像，按文件源偏好排序。</summary>
+    public static IReadOnlyList<DownloadEndpoint> JavaRuntimeFile(string officialUrl)
+    {
+        if (string.IsNullOrWhiteSpace(officialUrl)) return [];
+
+        var mirror = officialUrl
+            .Replace("piston-meta.mojang.com", "bmclapi2.bangbang93.com", StringComparison.OrdinalIgnoreCase)
+            .Replace("piston-data.mojang.com", "bmclapi2.bangbang93.com", StringComparison.OrdinalIgnoreCase);
+
+        var official = new DownloadEndpoint(officialUrl);
+        return mirror.Equals(officialUrl, StringComparison.OrdinalIgnoreCase)
+            ? [official]
+            : Order(official, new DownloadEndpoint(mirror), FileMode);
+    }
+
     public static async Task<IReadOnlyList<DownloadEndpoint>> VersionJsonAsync(string id, string officialUrl,
         CancellationToken cancellationToken = default)
     {
