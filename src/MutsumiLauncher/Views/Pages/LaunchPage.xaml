@@ -81,8 +81,8 @@
 
             <!-- 官方更新公告 -->
             <Border x:Name="PatchCard" Style="{StaticResource GlassCard}"
-                    Width="520" MaxHeight="620" MinHeight="280" Margin="0,30,40,0"
-                    HorizontalAlignment="Right" VerticalAlignment="Center">
+                    Width="560" MinHeight="280" Margin="0,22,36,22"
+                    HorizontalAlignment="Right" VerticalAlignment="Stretch">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -98,8 +98,11 @@
                         </StackPanel>
                         <ComboBox x:Name="PatchVersionCombo" Style="{StaticResource MtlComboBox}"
                                   Width="206" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                  ToolTip="选择要查看的版本"
-                                  SelectionChanged="PatchVersion_SelectionChanged" />
+                                  IsEditable="True" IsTextSearchEnabled="False" StaysOpenOnEdit="True"
+                                  ToolTip="输入版本号可搜索（如 26.4、快照），也可以下拉选择"
+                                  SelectionChanged="PatchVersion_SelectionChanged"
+                                  DropDownClosed="PatchVersionCombo_DropDownClosed"
+                                  PreviewKeyDown="PatchVersion_PreviewKeyDown" />
                     </Grid>
 
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
@@ -109,9 +112,9 @@
 
                     <StackPanel Grid.Row="2" Margin="22,0,22,12">
                         <CheckBox x:Name="PatchWikiToggle" Style="{StaticResource MtlCheckBox}"
-                                  Content="显示中文 Wiki 翻译" Click="PatchWikiToggle_Click" />
+                                  Content="显示英文原文" Click="PatchWikiToggle_Click" />
                         <TextBlock x:Name="PatchSourceText" Style="{StaticResource Caption}" Margin="0,4,0,0"
-                                   Text="内容来自 Minecraft 官方更新日志（英文原文） · launchercontent.mojang.com" />
+                                   Text="翻译来自 中文 Minecraft Wiki · zh.minecraft.wiki（CC BY-NC-SA 3.0）" />
                     </StackPanel>
                 </Grid>
             </Border>

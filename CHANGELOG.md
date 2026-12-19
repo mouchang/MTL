@@ -3,6 +3,20 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5-beta.7] - 2026-12-19
+
+### 更新内容
+
+- 更新公告默认显示中文 Wiki 翻译；勾选框改为「显示英文原文」（勾上切换回 Mojang 官方英文原文）
+- 版本选择框可搜索：直接输入版本号 / 快照 / 正式版即时过滤列表，回车选第一个，Esc 或失焦还原
+- 公告卡片改为右侧通高面板（宽 560，上下 22，右 36），不再悬在中间
+
+### 技术实现
+
+- 可编辑 ComboBox（IsEditable）挂 `TextBoxBase.TextChangedEvent` 路由事件 → 按版本号 / 标题过滤 `_patchIndex`
+- 过滤时用 `_patchFiltering` 挡住 SelectionChanged 的误触发；关闭下拉 / 失焦 / Esc 时 `RestorePatchVersionList()` 还原完整列表与当前版本
+- 无结果时 toast 提示；`PatchCard` 改 `VerticalAlignment=Stretch`、去 MaxHeight，与左侧内容形成两栏
+
 ## [1.1.5-beta.6] - 2026-12-19
 
 ### 更新内容

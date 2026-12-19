@@ -1,6 +1,8 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using MutsumiLauncher.Services;
@@ -18,6 +20,8 @@ public partial class LaunchPage : UserControl
     public LaunchPage()
     {
         InitializeComponent();
+        PatchVersionCombo.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler(PatchVersionText_TextChanged));
+        PatchVersionCombo.LostKeyboardFocus += PatchVersionCombo_LostKeyboardFocus;
         SizeChanged += (_, _) => UpdatePatchCardVisibility();
         Loaded += (_, _) =>
         {
@@ -181,6 +185,7 @@ public partial class LaunchPage : UserControl
             var index = await PatchNotesService.GetIndexAsync(lease.Token);
             if (!lease.IsCurrent) return;
 
+            _patchIndex = index;
             PatchVersionCombo.ItemsSource = index;
             PatchVersionCombo.SelectedItem = index.FirstOrDefault(entry => entry.IsRelease) ?? index[0];
         }
@@ -197,10 +202,112 @@ public partial class LaunchPage : UserControl
     }
 
     private PatchNoteEntry? _currentPatch;
+    private IReadOnlyList<PatchNoteEntry> _patchIndex = [];
+    private bool _patchFiltering;
+
+    /// <summary>可编辑 ComboBox：输入文字时就地过滤版本列表（版本号 / 正式版 / 快照）。</summary>
+    private void PatchVersionText_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_patchFiltering || _currentPatch is null) return;
+
+        var text = PatchVersionCombo.Text ?? string.Empty;
+        if (string.Equals(text, _currentPatch.ToString(), StringComparison.Ordinal)) return;
+
+        FilterPatchVersions(text);
+    }
+
+    private void FilterPatchVersions(string query)
+    {
+        var text = query.Trim();
+        var filtered = _patchIndex
+            .Where(entry => text.Length == 0
+                || entry.ToString().Contains(text, StringComparison.OrdinalIgnoreCase)
+                || entry.Title.Contains(text, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        _patchFiltering = true;
+        try
+        {
+            PatchVersionCombo.ItemsSource = filtered;
+            PatchVersionCombo.IsDropDownOpen = filtered.Count > 0;
+            PatchVersionCombo.Text = query;
+        }
+        finally
+        {
+            _patchFiltering = false;
+        }
+
+        if (filtered.Count == 0 && text.Length > 0)
+            (Window.GetWindow(this) as MainWindow)?.ShowToast("没有找到匹配的版本：" + text);
+    }
+
+    private void PatchVersionCombo_DropDownClosed(object sender, EventArgs e)
+    {
+        if (_patchFiltering) return;
+        if (!ReferenceEquals(PatchVersionCombo.ItemsSource, _patchIndex)) RestorePatchVersionList();
+    }
+
+    private void PatchVersionCombo_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (_patchFiltering) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (PatchVersionCombo.IsKeyboardFocusWithin || PatchVersionCombo.IsDropDownOpen || _currentPatch is null) return;
+            if (!string.Equals(PatchVersionCombo.Text, _currentPatch.ToString(), StringComparison.Ordinal))
+                RestorePatchVersionList();
+        }), DispatcherPriority.Input);
+    }
+
+    /// <summary>没选中就关掉下拉 / 搜不到时，还原完整列表和当前版本。</summary>
+    private void RestorePatchVersionList()
+    {
+        _patchFiltering = true;
+        try
+        {
+            PatchVersionCombo.ItemsSource = _patchIndex;
+            PatchVersionCombo.SelectedItem = _currentPatch;
+            PatchVersionCombo.Text = _currentPatch?.ToString() ?? string.Empty;
+        }
+        finally
+        {
+            _patchFiltering = false;
+        }
+    }
+
+    private void PatchVersion_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        var filtered = !ReferenceEquals(PatchVersionCombo.ItemsSource, _patchIndex);
+
+        if (e.Key == Key.Escape && (PatchVersionCombo.IsDropDownOpen || filtered))
+        {
+            PatchVersionCombo.IsDropDownOpen = false;
+            if (filtered) RestorePatchVersionList();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key != Key.Enter) return;
+
+        if (PatchVersionCombo.SelectedItem is not PatchNoteEntry
+            && PatchVersionCombo.ItemsSource is IEnumerable<PatchNoteEntry> candidates)
+        {
+            if (candidates.FirstOrDefault() is { } first)
+                PatchVersionCombo.SelectedItem = first;
+            else if (filtered)
+                RestorePatchVersionList();
+            e.Handled = true;
+        }
+    }
+
 
     private async void PatchVersion_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_patchFiltering) return;
+
         _currentPatch = PatchVersionCombo.SelectedItem as PatchNoteEntry;
+        if (_currentPatch is not null && PatchVersionCombo.IsEditable
+            && PatchVersionCombo.Text != _currentPatch.ToString())
+            PatchVersionCombo.Text = _currentPatch.ToString();
         await RefreshPatchBodyAsync();
     }
 
@@ -211,7 +318,7 @@ public partial class LaunchPage : UserControl
         if (_currentPatch is not { } entry) return;
 
         var lease = _patchDetailOperation.Begin();
-        var wiki = PatchWikiToggle.IsChecked == true;
+        var wiki = PatchWikiToggle.IsChecked != true;
         PatchMetaText.Text = entry.Title + " · 正在加载…";
 
         try
