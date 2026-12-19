@@ -3,6 +3,19 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5-beta.5] - 2026-12-19
+
+### 更新内容
+
+- 启动页右侧新增「官方更新公告」卡片：显示 Mojang 官方 Java 版更新日志英文原文（当前最新 26.4.1）
+- 下拉框可选不同版本：正式版 + 快照共 433 条，正文按需加载，标题 / 段落 / 列表分块排版
+
+### 技术实现
+
+- `PatchNotesService`：`launchercontent.mojang.com/v2/javaPatchNotes.json` 取目录，`v2/<contentPath>` 取该版本 HTML 正文，内存缓存
+- `PatchNoteHtml`：正则切 token 处理不闭合 `<p>/<li>` 的官方 HTML，转成 h1~h4 / p / li / quote 块
+- `LaunchPage`：右侧 520 宽卡（窄窗口 <1000 时自动收起），`LatestOperation` 防止快速切换时旧结果串台
+
 ## [1.1.5-beta.4] - 2026-12-19
 
 ### 更新内容

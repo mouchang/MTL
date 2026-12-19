@@ -18,6 +18,7 @@ public partial class LaunchPage : UserControl
     public LaunchPage()
     {
         InitializeComponent();
+        SizeChanged += (_, _) => UpdatePatchCardVisibility();
         Loaded += (_, _) =>
         {
             RefreshVersions();
@@ -31,6 +32,7 @@ public partial class LaunchPage : UserControl
             }
 
             ApplyAccount();
+            _ = LoadPatchIndexAsync();
         };
         Unloaded += (_, _) => StopWatchingVersions();
     }
@@ -153,6 +155,116 @@ public partial class LaunchPage : UserControl
         else
         {
             AvatarImage.Source = new BitmapImage(new Uri("pack://application:,,,/Assets/steve-head.png"));
+        }
+    }
+
+    // ==================== Minecraft 官方更新公告 ====================
+
+    private readonly Controls.LatestOperation _patchIndexOperation = new();
+    private readonly Controls.LatestOperation _patchDetailOperation = new();
+    private bool _patchStarted;
+
+    /// <summary>窗口太窄时（会和左侧的版本/启动区重叠）把公告卡片收起来。</summary>
+    private void UpdatePatchCardVisibility()
+        => PatchCard.Visibility = ActualWidth >= 1000 ? Visibility.Visible : Visibility.Collapsed;
+
+    private async Task LoadPatchIndexAsync()
+    {
+        if (_patchStarted) return;
+        _patchStarted = true;
+
+        var lease = _patchIndexOperation.Begin();
+        PatchMetaText.Text = "正在加载官方更新公告…";
+
+        try
+        {
+            var index = await PatchNotesService.GetIndexAsync(lease.Token);
+            if (!lease.IsCurrent) return;
+
+            PatchVersionCombo.ItemsSource = index;
+            PatchVersionCombo.SelectedItem = index.FirstOrDefault(entry => entry.IsRelease) ?? index[0];
+        }
+        catch (OperationCanceledException)
+        {
+            _patchStarted = false;
+        }
+        catch (Exception ex)
+        {
+            _patchStarted = false;
+            AppLog.Error(ex, "load patch notes index");
+            if (lease.IsCurrent) PatchMetaText.Text = "官方更新公告加载失败，稍后再试。";
+        }
+    }
+
+    private async void PatchVersion_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (PatchVersionCombo.SelectedItem is not PatchNoteEntry entry) return;
+
+        var lease = _patchDetailOperation.Begin();
+        PatchMetaText.Text = entry.Title + " · 正在加载…";
+
+        try
+        {
+            var html = await PatchNotesService.GetBodyAsync(entry, lease.Token);
+            if (!lease.IsCurrent) return;
+
+            PatchMetaText.Text = entry.Title + " · " + DisplayDate(entry.Date);
+            ShowPatchBody(html);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex, "load patch notes body");
+            if (!lease.IsCurrent) return;
+
+            PatchMetaText.Text = entry.Title;
+            PatchBodyPanel.Children.Clear();
+            PatchBodyPanel.Children.Add(new TextBlock
+            {
+                Text = "这篇公告没能加载出来：" + ex.Message,
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 13,
+                Margin = new Thickness(0, 8, 0, 0),
+            });
+        }
+    }
+
+    private static string DisplayDate(string value)
+        => DateTimeOffset.TryParse(value, out var date) ? date.ToLocalTime().ToString("yyyy-MM-dd") : "";
+
+    private void ShowPatchBody(string html)
+    {
+        PatchBodyPanel.Children.Clear();
+
+        foreach (var block in PatchNoteHtml.ToBlocks(html))
+        {
+            var text = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                Text = block.Kind == "li" ? "•  " + block.Text : block.Text,
+            };
+
+            switch (block.Kind)
+            {
+                case "h1":
+                    text.FontSize = 19; text.FontWeight = FontWeights.SemiBold; text.Margin = new Thickness(0, 14, 0, 4); break;
+                case "h2":
+                    text.FontSize = 16; text.FontWeight = FontWeights.SemiBold; text.Margin = new Thickness(0, 14, 0, 4); break;
+                case "h3":
+                    text.FontSize = 14.5; text.FontWeight = FontWeights.SemiBold; text.Margin = new Thickness(0, 10, 0, 2); break;
+                case "h4":
+                    text.FontSize = 13.5; text.FontWeight = FontWeights.SemiBold; text.Margin = new Thickness(0, 8, 0, 2); break;
+                case "li":
+                    text.FontSize = 13.5; text.Margin = new Thickness(8, 0, 0, 3); break;
+                case "quote":
+                    text.FontSize = 13.5; text.FontStyle = FontStyles.Italic; text.Margin = new Thickness(0, 0, 0, 6); break;
+                default:
+                    text.FontSize = 13.5; text.Margin = new Thickness(0, 0, 0, 8); break;
+            }
+
+            text.SetResourceReference(TextBlock.ForegroundProperty,
+                block.Kind is "h1" or "h2" or "h3" or "h4" ? "Ink" : "InkSoft");
+            PatchBodyPanel.Children.Add(text);
         }
     }
 
