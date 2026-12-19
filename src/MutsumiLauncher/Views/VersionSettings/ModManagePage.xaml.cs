@@ -26,6 +26,9 @@ public partial class ModManagePage : UserControl, IInstancePage
 
     /// <summary>更新进行中：此时不再让监听器插进来刷新，避免打断选中状态。</summary>
     private bool _updating;
+
+    /// <summary>当前批量更新的下载任务，供「取消更新」按钮取消。</summary>
+    private DownloadTask? _updateTask;
     private readonly Controls.LatestOperation _mutationView = new();
 
     /// <summary>下次重建列表后回到第 1 行（更新完成时置位）。</summary>
@@ -341,6 +344,7 @@ public partial class ModManagePage : UserControl, IInstancePage
         catch (Exception ex) { Toast("更新参数无效：" + ex.Message); return; }
         var view = _mutationView.Begin();
         var task = DownloadCenter.Begin(title);
+        _updateTask = task;
         _updating = true;
         _scan.Cancel();
         _updateCheck.Cancel();
@@ -360,6 +364,7 @@ public partial class ModManagePage : UserControl, IInstancePage
         {
             acceptingProgress = false;
             if (view.IsCurrent) HideUpdateProgress();
+            _updateTask = null;
             _updating = false;
             // 任务的文件目标保持不变，完成后只刷新当前可见页面，不把旧实例模型写回。
             _scrollTopPending = true;
@@ -374,6 +379,17 @@ public partial class ModManagePage : UserControl, IInstancePage
         UpdateProgressText.Text = text;
         UpdateProgressValue.Value = 0;
         UpdateProgressBar.Visibility = Visibility.Visible;
+        CancelUpdateButton.Content = "取消更新";
+        CancelUpdateButton.IsEnabled = true;
+    }
+
+    private void CancelUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updateTask is not { } task) return;
+
+        DownloadCenter.Cancel(task);
+        CancelUpdateButton.IsEnabled = false;
+        CancelUpdateButton.Content = "正在取消…";
     }
 
     private void SetUpdateProgress(double percent, string text)

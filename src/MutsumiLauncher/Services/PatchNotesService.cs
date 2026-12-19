@@ -1,5 +1,6 @@
 using System.IO;
 using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 
 namespace MutsumiLauncher.Services;
@@ -27,18 +28,49 @@ public static class PatchNotesService
     private static readonly Dictionary<string, string> Bodies = new(StringComparer.Ordinal);
     private static IReadOnlyList<PatchNoteEntry>? _index;
 
-    public static async Task<IReadOnlyList<PatchNoteEntry>> GetIndexAsync(CancellationToken token = default)
-    {
-        if (_index is { } cached) return cached;
+    // 公告目录 / 正文 / Wiki 摘录都落到 data/cache/patch-notes，下次启动先用本地缓存显示。
+    private static string CacheDir => Path.Combine(AppPaths.CacheDir, "patch-notes");
+    private static string IndexCacheFile => Path.Combine(CacheDir, "index.json");
 
+    private static string BodyCacheFile(PatchNoteEntry entry)
+        => Path.Combine(CacheDir, "bodies", Uri.EscapeDataString(entry.Id) + ".html");
+
+    private static string WikiCacheFile(PatchNoteEntry entry)
+        => Path.Combine(CacheDir, "wiki", Uri.EscapeDataString(entry.Id) + ".txt");
+
+    /// <summary>读取上次缓存的公告目录；没有缓存时返回 null。</summary>
+    public static IReadOnlyList<PatchNoteEntry>? TryGetCachedIndex()
+    {
+        if (_index is { } memory) return memory;
+
+        var text = ReadCache(IndexCacheFile);
+        if (string.IsNullOrWhiteSpace(text)) return null;
+
+        try
+        {
+            var entries = ParseIndex(text);
+            if (entries.Count == 0) return null;
+            _index = entries;
+            return entries;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex, "parse cached patch notes index");
+            return null;
+        }
+    }
+
+    /// <summary>从官方拉最新的公告目录，成功后写回本地缓存。</summary>
+    public static async Task<IReadOnlyList<PatchNoteEntry>> FetchIndexAsync(CancellationToken token = default)
+    {
         await IndexGate.WaitAsync(token);
         try
         {
-            if (_index is { } again) return again;
             var text = await Http.GetStringAsync(IndexUrl, token);
             var entries = ParseIndex(text);
             if (entries.Count == 0) throw new InvalidDataException("官方更新公告目录为空。");
             _index = entries;
+            WriteCache(IndexCacheFile, text);
             return entries;
         }
         finally
@@ -47,15 +79,54 @@ public static class PatchNotesService
         }
     }
 
+    public static async Task<IReadOnlyList<PatchNoteEntry>> GetIndexAsync(CancellationToken token = default)
+        => TryGetCachedIndex() ?? await FetchIndexAsync(token);
+
     public static async Task<string> GetBodyAsync(PatchNoteEntry entry, CancellationToken token = default)
     {
         if (Bodies.TryGetValue(entry.ContentPath, out var cached)) return cached;
+
+        var disk = ReadCache(BodyCacheFile(entry));
+        if (disk is not null)
+        {
+            Bodies[entry.ContentPath] = disk;
+            return disk;
+        }
 
         var url = Root + entry.ContentPath.TrimStart('/');
         var text = await Http.GetStringAsync(url, token);
         var body = ParseBody(text);
         Bodies[entry.ContentPath] = body;
+        WriteCache(BodyCacheFile(entry), body);
         return body;
+    }
+
+    private static string? ReadCache(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : null;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex, "read patch notes cache");
+            return null;
+        }
+    }
+
+    private static void WriteCache(string path, string text)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, text, new UTF8Encoding(false));
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex, "write patch notes cache");
+        }
     }
 
     private const string WikiApi = "https://zh.minecraft.wiki/api.php";
@@ -75,6 +146,13 @@ public static class PatchNotesService
                   + "?action=query&prop=extracts&explaintext=1&redirects=1&format=json&formatversion=2&titles="
                   + Uri.EscapeDataString(title);
 
+        var disk = ReadCache(WikiCacheFile(entry));
+        if (!string.IsNullOrWhiteSpace(disk))
+        {
+            WikiCache[entry.Version] = disk;
+            return disk;
+        }
+
         var text = await WikiHttp.GetStringAsync(url, token);
         using var doc = JsonDocument.Parse(text);
 
@@ -91,6 +169,7 @@ public static class PatchNotesService
         }
 
         WikiCache[entry.Version] = extract;
+        if (!string.IsNullOrWhiteSpace(extract)) WriteCache(WikiCacheFile(entry), extract);
         return extract;
     }
 

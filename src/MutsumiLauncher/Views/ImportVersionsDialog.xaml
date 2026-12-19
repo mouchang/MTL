@@ -53,7 +53,7 @@
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
-                                                <CheckBox IsChecked="{Binding Selected, Mode=TwoWay}"
+                                                <CheckBox Style="{StaticResource MtlCheckBox}" IsChecked="{Binding Selected, Mode=TwoWay}"
                                                           VerticalAlignment="Center" />
                                                 <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="13"
                                                            Foreground="{DynamicResource Ink}" Margin="10,0,0,0"
@@ -72,9 +72,9 @@
 
                 <!-- 选项 -->
                 <StackPanel Grid.Row="3" Margin="2,12,0,0">
-                    <CheckBox x:Name="CopySharedCheck" IsChecked="True"
+                    <CheckBox x:Name="CopySharedCheck" Style="{StaticResource MtlCheckBox}" IsChecked="True"
                               Content="同时补齐缺失的 libraries / assets（已存在的跳过）" />
-                    <CheckBox x:Name="DeleteSourceCheck" IsChecked="False" Margin="0,8,0,0"
+                    <CheckBox x:Name="DeleteSourceCheck" Style="{StaticResource MtlCheckBox}" IsChecked="False" Margin="0,8,0,0"
                               Content="全部校验通过后删除选中的源版本目录（含目录内的存档等文件）" />
                     <TextBlock Style="{StaticResource Caption}" Margin="22,8,0,0" TextWrapping="Wrap"
                                Text="源 .minecraft、未选中的版本和版本目录外的文件会保留。" />

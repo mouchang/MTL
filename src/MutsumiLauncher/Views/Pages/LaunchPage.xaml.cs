@@ -177,17 +177,23 @@ public partial class LaunchPage : UserControl
         if (_patchStarted) return;
         _patchStarted = true;
 
+        // 有本地缓存就先显示（秒开），再后台和云端核对目录。
+        if (PatchNotesService.TryGetCachedIndex() is { } cached)
+        {
+            ApplyPatchIndex(cached);
+            _ = RefreshPatchIndexAsync();
+            return;
+        }
+
         var lease = _patchIndexOperation.Begin();
         PatchMetaText.Text = "正在加载官方更新公告…";
 
         try
         {
-            var index = await PatchNotesService.GetIndexAsync(lease.Token);
+            var index = await PatchNotesService.FetchIndexAsync(lease.Token);
             if (!lease.IsCurrent) return;
 
-            _patchIndex = index;
-            PatchVersionCombo.ItemsSource = index;
-            PatchVersionCombo.SelectedItem = index.FirstOrDefault(entry => entry.IsRelease) ?? index[0];
+            ApplyPatchIndex(index);
         }
         catch (OperationCanceledException)
         {
@@ -199,6 +205,64 @@ public partial class LaunchPage : UserControl
             AppLog.Error(ex, "load patch notes index");
             if (lease.IsCurrent) PatchMetaText.Text = "官方更新公告加载失败，稍后再试。";
         }
+    }
+
+    private void ApplyPatchIndex(IReadOnlyList<PatchNoteEntry> index)
+    {
+        _patchIndex = index;
+        PatchVersionCombo.ItemsSource = index;
+        PatchVersionCombo.SelectedItem = index.FirstOrDefault(entry => entry.IsRelease) ?? index[0];
+    }
+
+    /// <summary>缓存先显示之后，后台再拉一次官方目录；只有出现新条目才改 UI 列表。</summary>
+    private async Task RefreshPatchIndexAsync()
+    {
+        var lease = _patchIndexOperation.Begin();
+        try
+        {
+            var fresh = await PatchNotesService.FetchIndexAsync(lease.Token);
+            if (!lease.IsCurrent || SamePatchIndex(_patchIndex, fresh)) return;
+
+            // 用户正在翻筛选后的下拉时不要打断：只把新目录存下来，等还原列表时生效。
+            if (!ReferenceEquals(PatchVersionCombo.ItemsSource, _patchIndex))
+            {
+                _patchIndex = fresh;
+                return;
+            }
+
+            ApplyRefreshedPatchIndex(fresh);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { AppLog.Error(ex, "refresh patch notes index"); }
+    }
+
+    private static bool SamePatchIndex(IReadOnlyList<PatchNoteEntry> a, IReadOnlyList<PatchNoteEntry> b)
+        => a.Count == b.Count
+           && a.Zip(b).All(pair => pair.First.Id == pair.Second.Id
+                                   && pair.First.Title == pair.Second.Title
+                                   && pair.First.Date == pair.Second.Date);
+
+    private void ApplyRefreshedPatchIndex(IReadOnlyList<PatchNoteEntry> fresh)
+    {
+        var currentId = _currentPatch?.Id;
+        var same = fresh.FirstOrDefault(entry => entry.Id == currentId)
+                   ?? fresh.FirstOrDefault(entry => entry.IsRelease) ?? fresh[0];
+
+        _patchFiltering = true;
+        try
+        {
+            _patchIndex = fresh;
+            PatchVersionCombo.ItemsSource = fresh;
+            PatchVersionCombo.SelectedItem = same;
+            PatchVersionCombo.Text = same.ToString();
+        }
+        finally
+        {
+            _patchFiltering = false;
+        }
+
+        _currentPatch = same;
+        if (currentId != same.Id) _ = RefreshPatchBodyAsync();
     }
 
     private PatchNoteEntry? _currentPatch;
@@ -273,12 +337,15 @@ public partial class LaunchPage : UserControl
     /// <summary>没选中就关掉下拉 / 搜不到时，还原完整列表和当前版本。</summary>
     private void RestorePatchVersionList()
     {
+        var current = _patchIndex.FirstOrDefault(entry => entry.Id == _currentPatch?.Id) ?? _currentPatch;
+
         _patchFiltering = true;
         try
         {
             PatchVersionCombo.ItemsSource = _patchIndex;
-            PatchVersionCombo.SelectedItem = _currentPatch;
-            PatchVersionCombo.Text = _currentPatch?.ToString() ?? string.Empty;
+            PatchVersionCombo.SelectedItem = current;
+            PatchVersionCombo.Text = current?.ToString() ?? string.Empty;
+            _currentPatch = current;
         }
         finally
         {

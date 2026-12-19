@@ -3,6 +3,21 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5-beta.9] - 2026-12-19
+
+### 更新内容
+
+- 「导入现有 .minecraft」对话框的勾选框改为应用主题样式（圆角主色勾选）；未勾选时的边框也改可见
+- 更新公告改为本地缓存：第一次读取后存到 data/cache/patch-notes，之后每次启动先直接显示缓存，后台再和云端核对，有新条目才刷新列表
+- Mod 管理页：更新 Mod 时显示「取消更新」按钮，一键取消当前批量更新的剩余部分
+
+### 技术实现
+
+- ImportVersionsDialog 的 3 个 CheckBox 应用 MtlCheckBox；MtlCheckBox 未选中 Box 边框 RingStroke → InkMute（原白色在浅底上几乎不可见）
+- `PatchNotesService` 持久缓存：index.json、bodies/{id}.html、wiki/{id}.txt；`TryGetCachedIndex` / `FetchIndexAsync`；写盘 .tmp + Move
+- `LaunchPage`：有缓存 → 立刻 ApplyPatchIndex 显示 → 后台 RefreshPatchIndexAsync 比对 Id/Title/Date；变了才 ApplyRefreshedPatchIndex（保留当前选中版本）；筛选时只存不刷
+- `ModManagePage`：更新进度条右侧增加 CancelUpdateButton → `DownloadCenter.Cancel(_updateTask)`，仅更新进度显示时可见
+
 ## [1.1.5-beta.8] - 2026-12-19
 
 ### 更新内容

@@ -719,7 +719,7 @@
                 <ControlTemplate TargetType="CheckBox">
                     <StackPanel Orientation="Horizontal" Background="Transparent">
                         <Border x:Name="Box" Width="18" Height="18" CornerRadius="5"
-                                Background="{DynamicResource Glass}" BorderBrush="{DynamicResource RingStroke}" BorderThickness="1"
+                                Background="{DynamicResource Glass}" BorderBrush="{DynamicResource InkMute}" BorderThickness="1"
                                 VerticalAlignment="Center">
                             <TextBlock x:Name="Check" Text="&#xE73E;" FontFamily="{StaticResource IconFont}"
                                        FontSize="10" Foreground="White" HorizontalAlignment="Center"

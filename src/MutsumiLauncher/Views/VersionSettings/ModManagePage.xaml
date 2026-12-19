@@ -1,4 +1,4 @@
-﻿<UserControl x:Class="MutsumiLauncher.Views.VersionSettings.ModManagePage"
+<UserControl x:Class="MutsumiLauncher.Views.VersionSettings.ModManagePage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:MutsumiLauncher.Controls"
@@ -160,12 +160,23 @@
         <!-- 更新进度：更新 Mod 时显示，比盯下载面板直观 -->
         <Border x:Name="UpdateProgressBar" Grid.Row="3" Style="{StaticResource GlassCard}"
                 Padding="18,12" Margin="0,10,0,0" Visibility="Collapsed">
-            <StackPanel>
-                <TextBlock x:Name="UpdateProgressText" FontSize="12"
-                           Foreground="{DynamicResource InkSoft}" />
-                <ProgressBar x:Name="UpdateProgressValue" Style="{StaticResource RoundedProgress}"
-                             Margin="0,8,0,0" Minimum="0" Maximum="100" />
-            </StackPanel>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock x:Name="UpdateProgressText" FontSize="12"
+                               Foreground="{DynamicResource InkSoft}" />
+                    <ProgressBar x:Name="UpdateProgressValue" Style="{StaticResource RoundedProgress}"
+                                 Margin="0,8,0,0" Minimum="0" Maximum="100" />
+                </StackPanel>
+                <Button x:Name="CancelUpdateButton" Grid.Column="1"
+                        Style="{StaticResource SecondaryButton}" Content="取消更新"
+                        Height="32" Padding="12,0" Margin="14,0,0,0"
+                        VerticalAlignment="Center" Click="CancelUpdate_Click"
+                        ToolTip="停止剩余的 Mod 更新" />
+            </Grid>
         </Border>
 
         <!-- 多选批量操作栏：有选中项时才出现 -->
