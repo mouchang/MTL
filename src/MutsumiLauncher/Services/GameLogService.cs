@@ -59,7 +59,7 @@ public static class GameLogService
                 if (lines.Count > maxLines) lines.RemoveFirst();
             }
 
-            return string.Join(Environment.NewLine, lines);
+            return LogRedactor.Redact(string.Join(Environment.NewLine, lines));
         }
         catch (Exception ex)
         {

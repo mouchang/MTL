@@ -14,6 +14,10 @@ desktop.ini
 !.env.example
 *.local.json
 secrets.*
+*.dpapi
+*private*.pem
+*.pfx
+*.p12
 appsettings.Local.json
 
 # ---- Visual Studio / .NET ----

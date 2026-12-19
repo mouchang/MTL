@@ -1,4 +1,3 @@
-using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -18,19 +17,38 @@ public partial class VersionDetailView : UserControl
 
     private readonly Dictionary<string, bool> _loaded = new(StringComparer.Ordinal);
     private readonly Dictionary<string, OptiFineBuild> _optiFineBuilds = new(StringComparer.Ordinal);
-    private readonly ModrinthClient _modrinth = new();
+    private readonly VersionLoaderCatalog _catalog;
+    private readonly VersionInstallation _installation;
+    private readonly Dictionary<string, Controls.LatestOperation> _loaderLoads = new(StringComparer.Ordinal);
+    private readonly Controls.LatestOperation _apiLoad = new();
+    private readonly Controls.LatestOperation _installedLoad = new();
+    private readonly Controls.LatestOperation _installView = new();
+    private bool _installing;
     private readonly List<Button> _fabricApiChips = [];
     private ModrinthVersion? _selectedFabricApi;
     private bool _fabricApiLoaded;
     private readonly Dictionary<string, List<Button>> _chips = new(StringComparer.Ordinal);
 
-    public VersionDetailView()
+    public VersionDetailView() : this(new(), new()) { }
+
+    internal VersionDetailView(VersionLoaderCatalog catalog, VersionInstallation installation)
     {
+        _catalog = catalog;
+        _installation = installation;
         InitializeComponent();
+        Unloaded += (_, _) => CancelReads();
+        Loaded += (_, _) =>
+        {
+            _ = LoadInstalledAsync();
+            foreach (var kind in new[] { "fabric", "forge", "neoforge", "optifine" })
+                if (Panel(kind)?.Visibility == Visibility.Visible && !_loaded.GetValueOrDefault(kind)) _ = PopulateLoaderAsync(kind);
+            if (_selectedLoader == "fabric" && !_fabricApiLoaded) _ = LoadFabricApiAsync();
+        };
     }
 
     public void Load(VersionEntry entry, Action onBack, Action<string> toast)
     {
+        CancelReads();
         _entry = entry;
         _onBack = onBack;
         _toast = toast;
@@ -67,71 +85,36 @@ public partial class VersionDetailView : UserControl
         NeoForgeRow.IsEnabled = true;
         OptiFineRow.IsEnabled = true;
 
-        FabricStatus.Text = HasLoader("fabric", entry.Name) ? "已安装" : "可以添加";
-        ForgeStatus.Text = HasLoader("forge", entry.Name) ? "已安装" : "可以添加";
-        NeoForgeStatus.Text = HasLoader("neoforge", entry.Name) ? "已安装" : "可以添加";
-        OptiFineStatus.Text = HasOptiFine() ? "已安装" : "可以添加";
+        FabricStatus.Text = ForgeStatus.Text = NeoForgeStatus.Text = OptiFineStatus.Text = "可以添加";
         StartButton.Content = "开始下载";
+        StartButton.IsEnabled = !_installing;
+        if (IsLoaded) _ = LoadInstalledAsync();
     }
 
-    /// <summary>
-    /// 这个游戏版本下装了某个加载器？两种命名都认：
-    /// 加载器自己生成的 fabric-loader-0.16.0-1.21.1，以及合并后的 1.21.1-Fabric-0.20.1。
-    /// </summary>
-    private static bool HasLoader(string loader, string gameVersion)
+    private void CancelReads()
     {
-        if (!Directory.Exists(GamePaths.VersionsDir)) return false;
+        foreach (var operation in _loaderLoads.Values) operation.Cancel();
+        _apiLoad.Cancel(); _installedLoad.Cancel(); _installView.Cancel();
+    }
 
+    private async Task LoadInstalledAsync()
+    {
+        if (_entry is null) return;
+        var game = _entry.Name;
+        var operation = _installedLoad.Begin();
         try
         {
-            return Directory.EnumerateDirectories(GamePaths.VersionsDir)
-                .Select(Path.GetFileName)
-                .OfType<string>()
-                .Any(name => name.Contains(gameVersion, StringComparison.OrdinalIgnoreCase)
-                             && MatchesLoader(name, loader));
+            var found = await Task.Run(() => VersionLoaderCatalog.Installed(GamePaths.VersionsDir, game, operation.Token), operation.Token);
+            if (!operation.IsCurrent || _selectedLoader is not null) return;
+            foreach (var kind in new[] { "fabric", "forge", "neoforge", "optifine" })
+                if (Status(kind) is { } status) status.Text = found.Contains(kind) ? "已安装" : "可以添加";
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            AppLog.Error(ex, "scan loader instances");
-            return false;
+            AppLog.Error(ex, "scan installed loaders");
         }
     }
-
-    private static bool MatchesLoader(string name, string loader) => loader switch
-    {
-        "fabric" => name.Contains("fabric", StringComparison.OrdinalIgnoreCase),
-        "neoforge" => name.Contains("neoforge", StringComparison.OrdinalIgnoreCase),
-        "forge" => name.Contains("forge", StringComparison.OrdinalIgnoreCase)
-                   && !name.Contains("neoforge", StringComparison.OrdinalIgnoreCase),
-        _ => false,
-    };
-
-    /// <summary>已经装过 OptiFine？实例目录名里带 optifine 就算（合并后的实例名由用户决定）。</summary>
-    private static bool HasOptiFine()
-    {
-        if (!Directory.Exists(GamePaths.VersionsDir)) return false;
-
-        try
-        {
-            return Directory.EnumerateDirectories(GamePaths.VersionsDir)
-                .Select(Path.GetFileName)
-                .Any(name => name is not null
-                             && name.Contains("optifine", StringComparison.OrdinalIgnoreCase));
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "scan optifine instances");
-            return false;
-        }
-    }
-
-    private Button Row(string kind) => kind switch
-    {
-        "fabric" => FabricRow,
-        "forge" => ForgeRow,
-        "optifine" => OptiFineRow,
-        _ => NeoForgeRow,
-    };
 
     private TextBlock? Status(string kind) => kind switch
     {
@@ -173,15 +156,9 @@ public partial class VersionDetailView : UserControl
         _ => NeoForgeVersionsHint,
     };
 
-    private string LoaderName(string kind) => kind switch
-    {
-        "fabric" => "Fabric",
-        "forge" => "Forge",
-        "optifine" => "OptiFine",
-        _ => "NeoForge",
-    };
+    private static string LoaderName(string kind) => VersionLoaderCatalog.DisplayName(kind);
 
-    private void Back_Click(object sender, RoutedEventArgs e) => _onBack?.Invoke();
+    private void Back_Click(object sender, RoutedEventArgs e) { CancelReads(); _onBack?.Invoke(); }
 
     private async void Fabric_Click(object sender, RoutedEventArgs e) => await ToggleLoaderAsync("fabric");
 
@@ -201,6 +178,7 @@ public partial class VersionDetailView : UserControl
 
         if (panel.Visibility == Visibility.Visible)
         {
+            if (_loaderLoads.TryGetValue(kind, out var load)) load.Cancel();
             panel.Visibility = Visibility.Collapsed;
             if (chevron is not null) chevron.Text = "\uE76C";
             return;
@@ -209,14 +187,22 @@ public partial class VersionDetailView : UserControl
         panel.Visibility = Visibility.Visible;
         if (chevron is not null) chevron.Text = "\uE70E";
 
-        if (_loaded.TryGetValue(kind, out var loaded) && loaded) return;
+        await PopulateLoaderAsync(kind);
+    }
 
+    private async Task PopulateLoaderAsync(string kind)
+    {
+        if (_entry is null || _loaded.GetValueOrDefault(kind)) return;
+        if (!_loaderLoads.TryGetValue(kind, out var slot)) _loaderLoads[kind] = slot = new();
+        var operation = slot.Begin();
+        var request = new VersionLoaderRequest(_entry.Name, kind);
         var hint = Hint(kind);
         if (hint is not null) hint.Text = $"正在获取 {LoaderName(kind)} 版本…";
 
         try
         {
-            var versions = await LoadVersionsAsync(kind);
+            var versions = await _catalog.LoadAsync(request, operation.Token);
+            if (!operation.IsCurrent) return;
             var wrap = VersionsPanel(kind);
             wrap.Children.Clear();
             _chips[kind] = [];
@@ -231,44 +217,20 @@ public partial class VersionDetailView : UserControl
 
             foreach (var version in versions)
             {
-                var chip = CreateChip(kind, version);
+                if (version.OptiFine is { } build) _optiFineBuilds[version.Version] = build;
+                var chip = CreateChip(kind, version.Version);
                 wrap.Children.Add(chip);
                 _chips[kind].Add(chip);
             }
 
             _loaded[kind] = true;
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             AppLog.Error(ex, $"load {kind} versions");
-            if (hint is not null) hint.Text = $"获取 {LoaderName(kind)} 版本失败：{ex.Message}";
+            if (operation.IsCurrent && hint is not null) hint.Text = $"获取 {LoaderName(kind)} 版本失败：{ex.Message}";
         }
-    }
-
-    private async Task<IReadOnlyList<string>> LoadVersionsAsync(string kind)
-    {
-        if (kind == "fabric")
-        {
-            var entries = await FabricLoader.GetLoadersAsync(_entry!.Name);
-            return entries.Select(item => item.Loader.Version).ToList();
-        }
-
-        if (kind == "optifine")
-        {
-            var builds = await OptiFineLoader.GetVersionsAsync(_entry!.Name);
-
-            // 有正式版就先只列正式版；预览版只在没有正式版时兜底
-            var stable = builds.Where(build => !build.IsPreview).ToList();
-            var shown = stable.Count > 0 ? stable : builds;
-
-            _optiFineBuilds.Clear();
-            foreach (var build in shown) _optiFineBuilds[build.Display] = build;
-
-            return shown.Select(build => build.Display).ToList();
-        }
-
-        var loaderKind = kind == "forge" ? LoaderKind.Forge : LoaderKind.NeoForge;
-        return await ForgeLoader.GetVersionsAsync(loaderKind, _entry!.Name);
     }
 
     private Button CreateChip(string kind, string version)
@@ -334,23 +296,14 @@ public partial class VersionDetailView : UserControl
             FabricApiSection.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>安装完成后把新实例设为当前版本，并刷新启动页。</summary>
-    private void NotifyInstalled(string id)
-    {
-        var config = AppConfig.Current;
-        config.SelectedVersion = id;
-        config.Save();
-
-        if (Window.GetWindow(this) is MainWindow main)
-            main.RefreshInstances();
-    }
-
     private async Task LoadFabricApiAsync()
     {
         FabricApiSection.Visibility = Visibility.Visible;
 
         if (_fabricApiLoaded) return;
-        _fabricApiLoaded = true;
+        if (_entry is null) return;
+        var operation = _apiLoad.Begin();
+        var game = _entry.Name;
 
         FabricApiHint.Text = "正在获取 Fabric API 版本…";
         FabricApiVersions.Children.Clear();
@@ -358,15 +311,9 @@ public partial class VersionDetailView : UserControl
 
         try
         {
-            var versions = await _modrinth.GetVersionsAsync("fabric-api");
-            var mc = _entry?.Name ?? string.Empty;
-
-            var matching = versions
-                .Where(v => v.GameVersions.Contains(mc))
-                .Where(v => v.Loaders.Contains("fabric", StringComparer.OrdinalIgnoreCase))
-                .OrderByDescending(v => v.DatePublished)
-                .Take(30)
-                .ToList();
+            var matching = await _catalog.FabricApiAsync(game, operation.Token);
+            if (!operation.IsCurrent) return;
+            _fabricApiLoaded = true;
 
             AddFabricApiChip(null, "不安装");
 
@@ -378,10 +325,11 @@ public partial class VersionDetailView : UserControl
             else
                 FabricApiHint.Text = "这个游戏版本没有可用的 Fabric API，将只安装加载器。";
         }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             AppLog.Error(ex, "load fabric api");
-            FabricApiHint.Text = "获取 Fabric API 版本失败：" + ex.Message;
+            if (operation.IsCurrent) FabricApiHint.Text = "获取 Fabric API 版本失败：" + ex.Message;
         }
     }
 
@@ -421,150 +369,46 @@ public partial class VersionDetailView : UserControl
             : $"Fabric API：已选 {version.VersionNumber}";
     }
 
-    private Progress<InstallProgress> CreateProgress(DownloadTask task) => new(p =>
-    {
-        // 进度只报给下载中心（右下角浮标 + 任务面板），页面里不再有内联进度条
-        DownloadCenter.Report(task, p.Message, p.Percent, p.Bytes);
-    });
-
     private async void StartDownload_Click(object sender, RoutedEventArgs e)
     {
-        if (_entry is null) return;
-
-        if (string.IsNullOrEmpty(_entry.Url))
-        {
-            // 版本清单没拿到时不再显示假数据，这里也不会再静默无反应
-            _toast?.Invoke("缺少这个版本的下载地址，请回下载页刷新版本清单后重试。");
-            return;
-        }
-
-        StartButton.IsEnabled = false;
-
+        if (_entry is null || _installing) return;
         var instanceName = InstanceNameBox.Text.Trim();
         if (instanceName.Length == 0) instanceName = _entry.Name;
-        foreach (var invalid in Path.GetInvalidFileNameChars())
-        {
-            if (instanceName.Contains(invalid))
-            {
-                _toast?.Invoke("实例名称包含非法字符。");
-                StartButton.IsEnabled = true;
-                return;
-            }
-        }
-
-        var title = string.IsNullOrEmpty(_selectedLoaderVersion)
-            ? $"安装 {_entry.Name}"
-            : $"安装 {_entry.Name} + {LoaderName(_selectedLoader!)} {_selectedLoaderVersion}";
-        var task = DownloadCenter.Begin(title);
-        task.RetryAction = () => StartDownload_Click(StartButton, new RoutedEventArgs());
-
+        VersionInstallRequest request;
         try
         {
-            var progress = CreateProgress(task);
+            _optiFineBuilds.TryGetValue(_selectedLoaderVersion ?? "", out var build);
+            request = VersionInstallRequest.Capture(_entry.Name, _entry.Url, instanceName, _selectedLoader,
+                _selectedLoaderVersion, build, _selectedFabricApi);
+        }
+        catch (Exception ex) { _toast?.Invoke(ex.Message); return; }
+        await InstallVersionAsync(request);
+    }
 
-            if (!string.IsNullOrEmpty(_selectedLoaderVersion))
+    private async Task InstallVersionAsync(VersionInstallRequest request)
+    {
+        if (_installing) return;
+        _installing = true;
+        StartButton.IsEnabled = false;
+        var view = _installView.Begin();
+        var toast = _toast;
+        var task = DownloadCenter.Begin(request.Title);
+        try
+        {
+            var result = await _installation.RunAsync(task, request);
+            if (!view.IsCurrent) return;
+            if (result.Succeeded)
             {
-                var vanillaJson = Path.Combine(GamePaths.VersionsDir, _entry.Name, $"{_entry.Name}.json");
-                var vanillaWasMissing = !File.Exists(vanillaJson);
-
-                if (vanillaWasMissing)
-                {
-                    await new VersionInstaller().InstallAsync(_entry.Name, _entry.Url, progress,
-                        installAssets: false, cancellationToken: task.Token);
-                }
-
-                // 加载器先装到临时版本目录，再参考 PCL-CE 的合并顺序合成一个完整实例
-                var tempLoaderId = "mtl-merge-" + Guid.NewGuid().ToString("N")[..8];
-                string loaderId;
-
-                if (_selectedLoader == "optifine")
-                {
-                    if (!_optiFineBuilds.TryGetValue(_selectedLoaderVersion, out var build))
-                        throw new InvalidOperationException("OptiFine 版本信息丢失，请重新选择。");
-
-                    // OptiFine 安装器会往临时 .minecraft 里写版本，再由 InstanceMerger 合并成实例
-                    loaderId = await new OptiFineLoader().InstallAsync(_entry.Name, build,
-                        progress, tempLoaderId, task.Token);
-                }
-                else if (_selectedLoader == "fabric")
-                {
-                    loaderId = await new FabricLoader().InstallAsync(_entry.Name, _selectedLoaderVersion,
-                        progress, tempLoaderId, task.Token);
-                }
-                else
-                {
-                    var kind = _selectedLoader == "forge" ? LoaderKind.Forge : LoaderKind.NeoForge;
-                    loaderId = await new ForgeLoader().InstallAsync(kind, _entry.Name, _selectedLoaderVersion,
-                        progress, tempLoaderId, task.Token);
-                }
-
-                var id = InstanceMerger.Merge(_entry.Name, loaderId, instanceName, progress,
-                    useLoaderJar: _selectedLoader == "optifine");
-
-                // 原版只是这次合并的临时依赖，合并完就删掉，避免版本列表里出现两个条目
-                if (vanillaWasMissing && !instanceName.Equals(_entry.Name, StringComparison.OrdinalIgnoreCase))
-                {
-                    try
-                    {
-                        var vanillaDir = Path.Combine(GamePaths.VersionsDir, _entry.Name);
-                        if (Directory.Exists(vanillaDir)) Directory.Delete(vanillaDir, recursive: true);
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLog.Error(ex, "delete temp vanilla");
-                    }
-                }
-
-                if (_selectedLoader == "fabric" && _selectedFabricApi is not null)
-                {
-                    var file = _selectedFabricApi.Files.FirstOrDefault(f => f.Primary)
-                               ?? _selectedFabricApi.Files.FirstOrDefault();
-
-                    if (file is not null)
-                    {
-                        DownloadCenter.Report(task, "下载 Fabric API…", 96);
-
-                        var modsDir = Path.Combine(InstanceService.GameDirFor(id), "mods");
-                        Directory.CreateDirectory(modsDir);
-
-                        await _modrinth.DownloadAsync(file.Url, file.Filename, modsDir,
-                            file.Hashes?.Sha1, file.Size > 0 ? file.Size : null, task.Token);
-                    }
-                }
-
-                if (Status(_selectedLoader!) is { } status) status.Text = "已安装";
-                DownloadCenter.Complete(task, $"已安装 {id}");
-                NotifyInstalled(id);
-                _toast?.Invoke($"安装完成：{id}");
-                return;
+                if (request.Loader is { } loader && _selectedLoader == loader && _selectedLoaderVersion == request.LoaderVersion
+                    && Status(loader) is { } status) status.Text = "已安装";
+                HintText.Text = "可以在启动页切换到该版本并启动。";
+                toast?.Invoke($"安装完成：{request.InstanceName}");
             }
-
-            await new VersionInstaller().InstallAsync(_entry.Name, _entry.Url, progress,
-                instanceName: instanceName, cancellationToken: task.Token);
-            HintText.Text = "可以在启动页切换到该版本并启动。";
-            DownloadCenter.Complete(task, "安装完成");
-            NotifyInstalled(instanceName);
-            _toast?.Invoke($"{_entry.Name} 安装完成");
-        }
-        catch (OperationCanceledException)
-        {
-            DownloadCenter.Complete(task, "已取消");
-            _toast?.Invoke("已取消安装");
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "install version");
-
-            var reason = ex.Message;
-            if (!string.IsNullOrWhiteSpace(ex.InnerException?.Message)
-                && !reason.Contains(ex.InnerException.Message, StringComparison.Ordinal))
-                reason += "（" + ex.InnerException.Message + "）";
-
-            DownloadCenter.Complete(task, "失败：" + reason);
-            _toast?.Invoke("安装失败：" + reason);
+            else toast?.Invoke(result.Cancelled ? "已取消安装" : "安装失败：" + result.Error);
         }
         finally
         {
+            _installing = false;
             StartButton.IsEnabled = true;
         }
     }

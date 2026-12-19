@@ -32,7 +32,7 @@ public static class AppLog
 
     private static void Write(string level, string message)
     {
-        var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{level}] {message}{Environment.NewLine}";
+        var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{level}] {LogRedactor.Redact(message)}{Environment.NewLine}";
 
         try
         {

@@ -14,10 +14,6 @@
             <Border.RenderTransform>
                 <TranslateTransform x:Name="Slide" />
             </Border.RenderTransform>
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="30" ShadowDepth="6" Direction="270" Opacity="0.20"
-                                  Color="{DynamicResource ShadowColorSoft}" />
-            </Border.Effect>
 
             <Grid>
                 <Grid.RowDefinitions>

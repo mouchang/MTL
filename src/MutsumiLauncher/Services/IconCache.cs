@@ -42,6 +42,7 @@ public static class IconCache
     public static async Task<string?> EnsureAsync(string url, string key,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             Directory.CreateDirectory(CacheDir);
@@ -63,6 +64,7 @@ public static class IconCache
                     await File.WriteAllBytesAsync(path, bytes, cancellationToken);
                     return path;
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
                     AppLog.Error(ex, $"icon {candidate}");
@@ -71,6 +73,7 @@ public static class IconCache
 
             return null;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             AppLog.Error(ex, "icon cache");

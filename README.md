@@ -64,6 +64,7 @@
 
 - 读取 `level.dat` 显示存档名、游戏版本与最后游玩时间
 - 一键打包备份，按时间点还原，备份文件可单独拷走
+- 退出游戏后备份：暂存写入并校验后提交；还原可取消，成功后保留原存档副本供确认清理
 
 ### 界面
 
@@ -107,7 +108,7 @@ dotnet publish src/MutsumiLauncher/MutsumiLauncher.csproj -c Release -r win-x64 
   --self-contained true -o dist/publish
 
 # 可选：打安装包（需要 Inno Setup 6.7+）
-ISCC.exe /DAPP_VERSION=1.1.4 installer/MutsumiLauncher.iss
+ISCC.exe /DAPP_VERSION=1.1.5 installer/MutsumiLauncher.iss
 ```
 
 仓库结构：
@@ -128,6 +129,9 @@ docs/                  截图与文档
 **引用的实例改了原目录还在吗？**
 引用模式不移动任何文件，mods / 存档 / 配置都留在原 `.minecraft` 里；
 「断开引用」只会删除启动器这边的影子实例。
+
+**导入其它启动器的目录会删除源文件吗？**
+默认复制并保留源。可选择在版本与共享依赖校验成功后清理选中的源版本，但不会自动删除整个源 `.minecraft`；存档和其它内容请验证后自行清理。
 
 **卸载会删掉我的存档吗？**
 不会。卸载前会先断开所有引用实例，再删除安装目录，不会顺着目录联接到外部游戏目录。

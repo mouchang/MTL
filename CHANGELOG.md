@@ -3,6 +3,205 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5] - 2026-12-19
+
+### 更新内容
+
+#### 界面
+
+- 顶栏导航重做：去掉底片，选中项改为主色文字 + 圆角「墨条」下划线；切换时墨条随距离轻微拉伸后回稳（360ms），选中文字淡入
+- 启动页新增「官方更新公告」卡片：默认显示中文 Minecraft Wiki 翻译，可勾选「显示英文原文」；覆盖 433 个正式版 / 快照
+- 版本选择框可搜索：输入版本号 / 快照 / 正式版即时过滤，回车选第一个，Esc 或失焦还原
+- 更新公告本地缓存：首次加载后存到 data/cache/patch-notes，之后启动先显示缓存，后台再和云端核对，有新条目才刷新列表
+- 「导入现有 .minecraft」对话框的勾选框改为应用主题样式；修正未勾选边框几乎看不见的问题
+- 窗口圆角改用 HWND 区域裁切，去掉圆角外的浅色漏边；动效统一、页面懒创建
+
+#### Java 运行时
+
+- 本机没有合适 Java 时，改用 Mojang java-runtime 清单 + BMCLAPI 镜像按文件下载（替代 Adoptium 源）
+- 每个文件 SHA-1 校验，已存在且有效的跳过；失败 / 取消会清掉半成品；下载后实际运行验证才提交
+
+#### Mod 管理
+
+- 批量更新时进度条右侧显示「取消更新」，一键停止剩余更新
+
+#### 安全与稳定性
+
+- 自动更新改为验签：内置公钥校验 update-manifest 签名，并校验安装包 SHA-256
+- 账号令牌使用当前 Windows 用户的 DPAPI 加密保存，不再写明文；日志统一脱敏
+- 导入路径 / 压缩包边界校验，拒绝路径穿越、目录联接等
+- 配置损坏时加密隔离，不再静默用默认值覆盖
+- 版本安装、整合包导入、存档备份还原、Mod 更新改为「暂存 → 校验 → 提交」，失败可回滚
+- 实例迁移 / 运行增加互斥闸门；游戏进程独立租约直到退出与日志排空
+- 修复 NeoForge 启动 classpath 重复导致的引导失败
+- 修复删除没保存过设置的版本时报「实例设置删除未完成」的问题
+
+#### 测试与工程
+
+- 新增零依赖的安全回归测试套件与签名工具，接入 CI（build.yml 同时覆盖 beta 分支）
+
+### 技术实现
+
+- 顶栏：NavSelection 透明容器里的 3px NavUnderline；`UiMotion.ToStretch` 关键帧拉伸，360ms QuinticEase.EaseOut
+- 公告：`launchercontent.mojang.com/v2/javaPatchNotes.json` + `zh.minecraft.wiki` TextExtracts（带产品名的 UA 过 Cloudflare），磁盘缓存 + 后台比对刷新
+- Java：`JavaRuntimeService.EnsureMojangAsync` 走 Mojang all.json 选组件、manifest 文件清单、官方 / BMCLAPI 双源、4 路并发
+- 事务与安全：`UpdateTrust` / `SecretProtection` / `LogRedactor` / `SafePaths` 等组件；安全测试接 CI
+
+## [1.1.5-beta.10] - 2026-12-19
+
+### 更新内容
+
+- 修复删除导入的 / 没改过设置的版本时提示「实例设置删除未完成：Could not find a part of the path …instances\….json.recovery.json」：instances 目录不存在时 File.Delete 会抛 DirectoryNotFoundException
+- 修复后这类版本可正常删除；之前删到一半（版本目录已删、设置没清）的，再点一次删除即可收尾
+
+### 技术实现
+
+- `InstanceSettings.Delete`：先判断 `File.Exists(ConfigurationStore.RecoveryPath(path))` 再删 recovery 文件
+- 新回归测试：「删除没保存过设置的实例不报错（无 instances 目录）」
+
+## [1.1.5-beta.9] - 2026-12-19
+
+### 更新内容
+
+- 「导入现有 .minecraft」对话框的勾选框改为应用主题样式（圆角主色勾选）；未勾选时的边框也改可见
+- 更新公告改为本地缓存：第一次读取后存到 data/cache/patch-notes，之后每次启动先直接显示缓存，后台再和云端核对，有新条目才刷新列表
+- Mod 管理页：更新 Mod 时显示「取消更新」按钮，一键取消当前批量更新的剩余部分
+
+### 技术实现
+
+- ImportVersionsDialog 的 3 个 CheckBox 应用 MtlCheckBox；MtlCheckBox 未选中 Box 边框 RingStroke → InkMute（原白色在浅底上几乎不可见）
+- `PatchNotesService` 持久缓存：index.json、bodies/{id}.html、wiki/{id}.txt；`TryGetCachedIndex` / `FetchIndexAsync`；写盘 .tmp + Move
+- `LaunchPage`：有缓存 → 立刻 ApplyPatchIndex 显示 → 后台 RefreshPatchIndexAsync 比对 Id/Title/Date；变了才 ApplyRefreshedPatchIndex（保留当前选中版本）；筛选时只存不刷
+- `ModManagePage`：更新进度条右侧增加 CancelUpdateButton → `DownloadCenter.Cancel(_updateTask)`，仅更新进度显示时可见
+
+## [1.1.5-beta.8] - 2026-12-19
+
+### 更新内容
+
+- 修复版本搜索框：输入过滤后光标不再跳到文本最前面，输入的文本和选区保持不变
+- 仍然是输入即过滤（和资源页搜索框一样的自动筛选手感）
+
+### 技术实现
+
+- 过滤会替换 ComboBox 的 ItemsSource，WPF 会因此清空可编辑文本框的 Text 和选区导致光标归零
+- 先记录 `PART_EditableTextBox` 的 `SelectionStart` / `SelectionLength`，写完 ItemsSource、Text、IsDropDownOpen 后原样恢复选区
+
+## [1.1.5-beta.7] - 2026-12-19
+
+### 更新内容
+
+- 更新公告默认显示中文 Wiki 翻译；勾选框改为「显示英文原文」（勾上切换回 Mojang 官方英文原文）
+- 版本选择框可搜索：直接输入版本号 / 快照 / 正式版即时过滤列表，回车选第一个，Esc 或失焦还原
+- 公告卡片改为右侧通高面板（宽 560，上下 22，右 36），不再悬在中间
+
+### 技术实现
+
+- 可编辑 ComboBox（IsEditable）挂 `TextBoxBase.TextChangedEvent` 路由事件 → 按版本号 / 标题过滤 `_patchIndex`
+- 过滤时用 `_patchFiltering` 挡住 SelectionChanged 的误触发；关闭下拉 / 失焦 / Esc 时 `RestorePatchVersionList()` 还原完整列表与当前版本
+- 无结果时 toast 提示；`PatchCard` 改 `VerticalAlignment=Stretch`、去 MaxHeight，与左侧内容形成两栏
+
+## [1.1.5-beta.6] - 2026-12-19
+
+### 更新内容
+
+- 更新公告卡片新增「显示中文 Wiki 翻译」勾选：中文 Minecraft Wiki 的社区翻译（默认关闭，保持官方英文原文）
+- 当前 433 个版本全部能对上中文词条；切换版本 / 切换语言都会重新加载
+
+### 技术实现
+
+- `PatchNotesService.GetWikiExtractAsync`：`zh.minecraft.wiki/api.php?action=query&prop=extracts&explaintext=1…`，标题为 `Java版{version}`
+- 关键点：zh.minecraft.wiki 的 Cloudflare 会拒绝浏览器式 UA（返回 403 Please wait）；用带产品名的 `HttpUtil.DefaultUserAgent` 即可 200
+- `PatchNoteWiki.ToBlocks`：== 标题 → h1~h4、空行分段、过滤视频/注释/参考/导航等尾节；单行无句号的短段当小标题
+- 页脚标注来源「中文 Minecraft Wiki · zh.minecraft.wiki（CC BY-NC-SA 3.0）」
+
+## [1.1.5-beta.5] - 2026-12-19
+
+### 更新内容
+
+- 启动页右侧新增「官方更新公告」卡片：显示 Mojang 官方 Java 版更新日志英文原文（当前最新 26.4.1）
+- 下拉框可选不同版本：正式版 + 快照共 433 条，正文按需加载，标题 / 段落 / 列表分块排版
+
+### 技术实现
+
+- `PatchNotesService`：`launchercontent.mojang.com/v2/javaPatchNotes.json` 取目录，`v2/<contentPath>` 取该版本 HTML 正文，内存缓存
+- `PatchNoteHtml`：正则切 token 处理不闭合 `<p>/<li>` 的官方 HTML，转成 h1~h4 / p / li / quote 块
+- `LaunchPage`：右侧 520 宽卡（窄窗口 <1000 时自动收起），`LatestOperation` 防止快速切换时旧结果串台
+
+## [1.1.5-beta.4] - 2026-12-19
+
+### 更新内容
+
+- 顶栏导航重做：去掉底片/底轨，选中项改为主色文字 + 一条圆角「墨条」下划线
+- 切换时墨条滑动会随距离轻微拉伸、到位回弹（无过冲），选中的文字淡入
+
+### 技术实现
+
+- `NavSelection` 变成一个透明的整页签容器，里面的 `NavUnderline` 是 3px 圆角短线（左右各缩进 20）
+- `PrimaryNavigationMotion` 按位移计算拉伸幅度（6%~22%），走 `UiMotion.ToStretch` 关键帧：`from → value*(1+stretch) → value`
+- 滑动 360ms `QuinticEase.EaseOut`；容器 `RenderTransformOrigin=0.5,0.5` 让拉伸围绕中心
+
+## [1.1.5-beta.3] - 2026-12-18
+
+### 更新内容
+
+- 没有合适 Java 时改为从 Mojang 官方 Java 运行时清单（BMCLAPI 镜像）下载，替代原来的 Adoptium 源
+- 按文件逐个校验 SHA-1，已存在且校验通过的跳过；下载失败 / 取消会清掉半成品
+
+### 技术实现
+
+- `JavaRuntimeService.EnsureAsync` 改走 `EnsureMojangAsync`：`DownloadSources.JavaRuntimeIndexAsync` 取 all.json（按列表源偏好排序）
+- `SelectMojangComponent` 按主版本匹配组件（16 → alpha、17 → gamma/beta、21 → delta、25 → epsilon、8 → jre-legacy），再取 manifest
+- `ParseMojangRuntimeFiles` 解析文件清单；文件走 `DownloadSources.JavaRuntimeFile` 的官方 / BMCLAPI 双源，4 路并发下载
+- 相同 SHA-1 的重复文件只下载一次再复制；下载完成用 `ValidateRuntimeAsync` 实际运行验证后才提交
+
+## [1.1.5-beta.2] - 2026-12-18
+
+### 更新内容
+
+- 顶栏导航动效调柔：去掉弹性回弹，改为 320ms 五阶缓出；选中文字轻淡入
+- 底轨去掉描边、滑块投影减弱，观感更轻
+- 页面切换淡化幅度减小（0.55 → 0.8），位移 18 → 12px，时长 200 → 240ms
+
+### 技术实现
+
+- `PrimaryNavigationMotion`：`BackEase` → `QuinticEase.EaseOut`，`SelectionMilliseconds` 300 → 320；Checked 后对选中页签做 180ms 的 Opacity 淡入（从 0.55 到 1）
+- `UiMotion.EnterHorizontal`：起始不透明度 0.8、240ms
+
+## [1.1.5-beta.1] - 2026-12-18
+
+### 更新内容
+
+#### 界面
+
+- 顶栏导航改为「分段胶囊」高亮：淡绿底轨 + 白色浮动滑块，选中项文字跟随主色
+- 滑块切换改为弹性缓动（300ms），页面切换按页签方向轻滑入位
+- 窗口圆角改为 HWND 区域裁切，去掉圆角外的浅色漏边
+- 动效统一、页面懒创建，减少刷新与渲染开销
+
+#### 安全
+
+- 自动更新改为验签：用内置公钥校验 update-manifest 签名，并校验安装包 SHA-256
+- 账号令牌使用当前 Windows 用户的 DPAPI 加密保存，不再写明文
+- 日志统一脱敏；导入路径 / 压缩包边界校验（拒绝路径穿越、目录联接等）
+- 配置损坏时加密隔离，不再静默用默认值覆盖
+
+#### 稳定性
+
+- 版本安装、整合包导入、存档备份还原、Mod 更新改为「暂存 → 校验 → 提交」，失败可回滚
+- 实例迁移 / 运行增加互斥闸门；游戏进程独立租约直到退出与日志排空
+- 修复 NeoForge 启动 classpath 重复导致的引导失败
+
+#### 测试与工程
+
+- 新增零依赖的安全回归测试套件与签名工具，接入 CI（build.yml 也覆盖 beta 分支）
+
+### 技术实现
+
+- 顶栏：`PrimaryNavigationMotion` 用 `BackEase`（EaseOut, Amplitude 0.1）+ 300ms；`SlidingHighlight.Move` 新增 `easing` / `milliseconds` 参数
+- 页面切换：新增 `UiMotion.EnterHorizontal`，按 `launch / download / settings` 的索引差决定从 ±18px 滑入
+- 大量页面逻辑抽到独立服务（`ResourceCatalog`、`ModUpdateWorkflow`、`LaunchProfileResolver` 等）；`InternalsVisibleTo` 开放给测试
+- 新增 `UpdateTrust` / `SecretProtection` / `LogRedactor` / `SafePaths` 等安全组件
+
 ## [1.1.4] - 2026-11-15
 
 ### 更新内容

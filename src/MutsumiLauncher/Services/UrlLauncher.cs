@@ -1,10 +1,10 @@
 using System.Diagnostics;
+using System.IO;
 
 namespace MutsumiLauncher.Services;
 
 /// <summary>
-/// 打开网页。参考 PCL-CE：只用 ShellExecute（Process.Start + url），
-/// 失败再试一次 cmd start。绝不启动 explorer.exe——反复拉起/杀掉 shell 会让桌面崩溃。
+/// 严格验证 URI 后使用 ShellExecute；不把外部内容交给命令解释器。
 /// </summary>
 public static class UrlLauncher
 {
@@ -12,33 +12,9 @@ public static class UrlLauncher
     {
         if (string.IsNullOrWhiteSpace(url)) return "链接为空";
 
-        if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-            && !url.StartsWith("minecraft://", StringComparison.OrdinalIgnoreCase))
-        {
-            return "不是有效的网址（必须以 http 开头）";
-        }
-
         try
         {
-            var startInfo = new ProcessStartInfo("cmd.exe", $"/c start \"\" \"{url}\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = Environment.SystemDirectory,
-            };
-
-            Process.Start(startInfo)?.Dispose();
-            AppLog.Info($"open url via cmd: {url}");
-            return null;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "open url via cmd");
-        }
-
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
+            Process.Start(CreateStartInfo(url))?.Dispose();
             AppLog.Info($"open url via ShellExecute: {url}");
             return null;
         }
@@ -47,5 +23,15 @@ public static class UrlLauncher
             AppLog.Error(ex, "open url via ShellExecute");
             return ex.Message;
         }
+    }
+
+    internal static ProcessStartInfo CreateStartInfo(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || url.Any(c => char.IsControl(c) || c is '"' or '<' or '>')
+            || !Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != "minecraft")
+            || string.IsNullOrWhiteSpace(uri.Host) || !string.IsNullOrEmpty(uri.UserInfo))
+            throw new InvalidDataException("不是有效的网页或 Minecraft 链接。");
+        return new ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true };
     }
 }

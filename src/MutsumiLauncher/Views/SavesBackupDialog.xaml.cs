@@ -11,6 +11,8 @@ public partial class SavesBackupDialog : Window
 {
     private readonly SaveWorld _world;
     private readonly string _backupsDir;
+    private CancellationTokenSource? _cancellation;
+    private bool _busy;
 
     public SavesBackupDialog(SaveWorld world, string backupsDir)
     {
@@ -21,6 +23,13 @@ public partial class SavesBackupDialog : Window
 
         TitleText.Text = $"「{world.DisplayName}」的备份";
         PreviewKeyDown += OnPreviewKeyDown;
+        Closing += (_, e) =>
+        {
+            if (!_busy) return;
+            _cancellation?.Cancel();
+            StatusText.Text = "正在取消，请等待文件操作结束。";
+            e.Cancel = true;
+        };
 
         Reload();
     }
@@ -41,8 +50,9 @@ public partial class SavesBackupDialog : Window
         SummaryText.Text = empty ? string.Empty : $"共 {backups.Count} 个备份，最新的在最上面。";
     }
 
-    private void Restore_Click(object sender, RoutedEventArgs e)
+    private async void Restore_Click(object sender, RoutedEventArgs e)
     {
+        if (_busy) return;
         if (sender is not Button { Tag: SaveBackupItem item }) return;
 
         var confirmed = MessageDialog.Show(this, "还原存档",
@@ -52,18 +62,32 @@ public partial class SavesBackupDialog : Window
 
         if (!confirmed) return;
 
+        _busy = true;
+        BackupList.IsEnabled = false;
+        _cancellation = new CancellationTokenSource();
         try
         {
-            SavesService.Restore(item.Backup, _world.Directory);
+            var previous = await SavesService.RestoreAsync(item.Backup, _world.Directory,
+                new Progress<double>(value => { if (_busy) StatusText.Text = $"正在还原… {value:P0}"; }), _cancellation.Token);
             Changed = true;
             StatusText.Text = $"已还原到 {item.TimeText} 的备份。";
-            Toast("存档已还原，进游戏前记得先退出正在运行的游戏。");
+            Toast(previous is null ? "存档已还原。" : "存档已还原，原存档副本已保留。");
+            if (previous is not null)
+                MessageDialog.Show(this, "还原完成", "还原前的存档保留于：\n" + previous + "\n确认新世界正常后可自行清理。", "好的", null);
         }
+        catch (OperationCanceledException) { StatusText.Text = "已取消还原，尚未提交替换。"; }
         catch (Exception ex)
         {
             AppLog.Error(ex, "restore save");
-            StatusText.Text = "还原失败，原存档没有改动。";
+            StatusText.Text = "还原失败，请查看错误详情与恢复路径。";
             MessageDialog.Show(this, "还原失败", ex.Message, "知道了", null);
+        }
+        finally
+        {
+            _busy = false;
+            BackupList.IsEnabled = true;
+            _cancellation.Dispose();
+            _cancellation = null;
         }
 
         Reload();
@@ -71,6 +95,7 @@ public partial class SavesBackupDialog : Window
 
     private void Delete_Click(object sender, RoutedEventArgs e)
     {
+        if (_busy) return;
         if (sender is not Button { Tag: SaveBackupItem item }) return;
 
         if (!MessageDialog.Show(this, "删除备份",

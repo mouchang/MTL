@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using MutsumiLauncher.Services;
 
 namespace MutsumiLauncher.Views;
@@ -32,19 +31,7 @@ public partial class MicrosoftLoginDialog : Window
     public string? RefreshToken { get; private set; }
 
     private void PlayOpen()
-    {
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        Card.BeginAnimation(OpacityProperty, fade);
-
-        var slide = new DoubleAnimation(18, 0, TimeSpan.FromMilliseconds(260))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        Slide.BeginAnimation(TranslateTransform.YProperty, slide);
-    }
+        => Controls.UiMotion.Show(Card, Slide, vertical: true);
 
     private async Task RunAsync()
     {

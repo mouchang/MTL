@@ -215,6 +215,7 @@ public sealed class ModrinthClient
         var token = ResolveToken();
         if (!string.IsNullOrWhiteSpace(token))
         {
+            LogRedactor.Register(token);
             client.DefaultRequestHeaders.Authorization =
                 new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
             AppLog.Info("modrinth: 使用已配置的 Personal Access Token");
@@ -366,7 +367,7 @@ public sealed class ModrinthClient
     {
         Directory.CreateDirectory(targetDirectory);
 
-        var target = Path.Combine(targetDirectory, fileName);
+        var target = ManifestPaths.DownloadFile(targetDirectory, fileName);
         var endpoints = DownloadSources.ModFile(url);
 
         await DownloadEngine.DownloadAsync(endpoints, target, sha1, size, null, cancellationToken);

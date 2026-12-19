@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
@@ -11,11 +12,17 @@ public sealed record UpdateInfo(
     string LatestVersion,
     string? SetupUrl,
     string? Notes,
-    string? DirectSetupUrl = null);
+    string? DirectSetupUrl = null,
+    string? ManifestUrl = null,
+    string? SignatureUrl = null,
+    string? DirectManifestUrl = null,
+    string? DirectSignatureUrl = null);
 
-/// <summary>检查 GitHub Releases 上的新版本，并下载 NSIS 安装器。</summary>
+/// <summary>检查 GitHub Releases；只允许安装内置公钥验证过的 Inno Setup 安装包。</summary>
 public static class UpdateService
 {
+    private static readonly ConcurrentDictionary<string, SignedUpdateManifest> VerifiedUpdates =
+        new(StringComparer.OrdinalIgnoreCase);
     private const string GitHubApi =
         "https://api.github.com/repos/{0}/releases/latest";
 
@@ -131,7 +138,10 @@ public static class UpdateService
             ? bodyElement.GetString()
             : null;
 
-        string? directUrl = null;
+        if (string.IsNullOrWhiteSpace(tag))
+            throw new InvalidDataException("更新源缺少版本号。");
+        UpdateTrust.ValidateVersion(tag);
+        var urls = new Dictionary<string, string>(StringComparer.Ordinal);
 
         if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
         {
@@ -142,31 +152,38 @@ public static class UpdateService
                     : null;
 
                 if (string.IsNullOrWhiteSpace(name)) continue;
-                if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!name.Contains("setup", StringComparison.OrdinalIgnoreCase)) continue;
-
-                directUrl = asset.TryGetProperty("browser_download_url", out var urlElement)
+                var assetUrl = asset.TryGetProperty("browser_download_url", out var urlElement)
                     ? urlElement.GetString()
                     : null;
-
-                break;
+                if (!string.IsNullOrWhiteSpace(assetUrl)) urls.TryAdd(name, assetUrl);
             }
         }
 
-        var setupUrl = directUrl;
-
-        if (setupUrl is not null && proxyBase is not null)
-            setupUrl = $"{proxyBase}/download?url={Uri.EscapeDataString(setupUrl)}";
+        string? Asset(string name) => urls.TryGetValue(name, out var value) ? value : null;
+        string? Proxy(string? value) => value is null || proxyBase is null ? value
+            : $"{proxyBase}/download?url={Uri.EscapeDataString(value)}";
+        var directUrl = Asset($"MutsumiLauncher-{tag}-Setup.exe");
+        var setupUrl = Proxy(directUrl);
+        var manifestUrl = Asset(UpdateTrust.ManifestName);
+        var signatureUrl = Asset(UpdateTrust.SignatureName);
 
         var available = CompareVersion(tag, CurrentVersion) > 0 && !string.IsNullOrWhiteSpace(setupUrl);
 
         return new UpdateInfo(available, string.IsNullOrWhiteSpace(tag) ? CurrentVersion : tag,
-            setupUrl, notes, directUrl);
+            setupUrl, notes, directUrl, Proxy(manifestUrl), Proxy(signatureUrl), manifestUrl, signatureUrl);
     }
 
     public static async Task<string> DownloadAsync(UpdateInfo info,
         IProgress<InstallProgress>? progress = null, CancellationToken cancellationToken = default)
     {
+        UpdateTrust.ValidateVersion(info.LatestVersion);
+        if (CompareVersion(info.LatestVersion, CurrentVersion) <= 0)
+            throw new InvalidOperationException("拒绝安装旧版或同版本更新。");
+        // 先验证小体积清单和签名，再下载可执行文件。旧版无签名资产不能降级放行。
+        var manifestBytes = await ReadMetadataAsync(info.ManifestUrl, info.DirectManifestUrl, 64 * 1024, cancellationToken);
+        var signature = await ReadMetadataAsync(info.SignatureUrl, info.DirectSignatureUrl, 1024, cancellationToken);
+        var manifest = UpdateTrust.VerifyManifest(manifestBytes, signature, info.LatestVersion);
+
         var candidates = new[]
         {
             info.SetupUrl,
@@ -179,10 +196,11 @@ public static class UpdateService
         if (candidates.Count == 0)
             throw new InvalidOperationException("这个版本没有提供安装包。");
 
-        var directory = Path.Combine(AppPaths.CacheDir, "update");
+        var directory = Path.Combine(AppPaths.CacheDir, "update", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
 
-        var target = Path.Combine(directory, $"MutsumiLauncher-{info.LatestVersion}-Setup.exe");
+        var target = SafePaths.ResolveFile(directory, manifest.FileName);
+        SafePaths.ResolveFile(directory, manifest.FileName + ".part");
 
         Exception? lastError = null;
 
@@ -190,7 +208,15 @@ public static class UpdateService
         {
             try
             {
-                await DownloadOneAsync(url, target, progress, cancellationToken);
+                SafePaths.ResolveFile(directory, manifest.FileName);
+                SafePaths.ResolveFile(directory, manifest.FileName + ".part");
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.UserInfo.Length != 0)
+                    throw new InvalidDataException("更新安装包地址必须使用 HTTPS 且不能包含凭据。");
+                await DownloadOneAsync(url, target, manifest.Size, progress, cancellationToken);
+                using (var file = File.Open(target, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    UpdateTrust.VerifyInstaller(file, manifest);
+                VerifiedUpdates[target] = manifest;
+                progress?.Report(new InstallProgress(100, "签名和安装包校验通过"));
                 return target;
             }
             catch (OperationCanceledException)
@@ -200,6 +226,7 @@ public static class UpdateService
             catch (Exception ex)
             {
                 lastError = ex;
+                if (File.Exists(target)) File.Delete(target);
                 AppLog.Error(ex, $"download update from {url}");
             }
         }
@@ -207,7 +234,7 @@ public static class UpdateService
         throw new InvalidOperationException("更新下载失败：" + lastError?.Message, lastError);
     }
 
-    private static async Task DownloadOneAsync(string url, string target,
+    private static async Task DownloadOneAsync(string url, string target, long size,
         IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
         var adapter = progress is null
@@ -217,16 +244,59 @@ public static class UpdateService
                     p.Total > 0 ? p.Received * 100.0 / p.Total : 0,
                     $"下载更新… {p.Received / 1048576.0:0.0} MB")));
 
-        await DownloadEngine.DownloadAsync(new[] { url }, target, null, null, adapter,
+        await DownloadEngine.DownloadAsync(new[] { url }, target, null, size, adapter,
             cancellationToken);
 
-        progress?.Report(new InstallProgress(100, "下载完成"));
+        progress?.Report(new InstallProgress(99, "正在验证安装包…"));
     }
 
     public static void InstallAndExit(string setupPath)
     {
+        setupPath = Path.GetFullPath(setupPath);
+        if (!VerifiedUpdates.TryGetValue(setupPath, out var manifest))
+            throw new InvalidOperationException("安装包未经本次会话验证，已阻止执行。");
+        SafePaths.ResolveFile(Path.GetDirectoryName(setupPath)!, Path.GetFileName(setupPath));
+        // 临执行前重验，保持只读共享句柄直到创建安装进程，防止下载后被替换。
+        using var file = File.Open(setupPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        UpdateTrust.VerifyInstaller(file, manifest);
         Process.Start(new ProcessStartInfo(setupPath) { UseShellExecute = true });
         System.Windows.Application.Current.Shutdown();
+    }
+
+    private static async Task<byte[]> ReadMetadataAsync(string? proxy, string? direct, int limit,
+        CancellationToken token)
+    {
+        var urls = new[] { proxy, direct }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().ToList();
+        if (urls.Count == 0)
+            throw new InvalidOperationException("此版本未提供签名更新清单，已禁止自动安装。请从官方 Release 手动获取版本。");
+        Exception? last = null;
+        using var http = HttpUtil.Create(TimeSpan.FromSeconds(30));
+        foreach (var url in urls)
+        {
+            try
+            {
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.UserInfo.Length != 0)
+                    throw new InvalidDataException("更新清单地址必须使用 HTTPS。");
+                using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, token);
+                response.EnsureSuccessStatusCode();
+                if (response.Content.Headers.ContentLength > limit) throw new InvalidDataException("更新清单过大。");
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                deadline.CancelAfter(TimeSpan.FromSeconds(30));
+                await using var input = await response.Content.ReadAsStreamAsync(deadline.Token);
+                using var output = new MemoryStream();
+                var buffer = new byte[4096];
+                int read;
+                while ((read = await input.ReadAsync(buffer, deadline.Token)) != 0)
+                {
+                    if (output.Length + read > limit) throw new InvalidDataException("更新清单过大。");
+                    output.Write(buffer, 0, read);
+                }
+                return output.ToArray();
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception ex) { last = ex; }
+        }
+        throw new InvalidOperationException("无法获取可信更新清单，已阻止安装。", last);
     }
 
     /// <summary>

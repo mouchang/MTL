@@ -33,7 +33,7 @@ public sealed class InstanceInfo
 /// <summary>实例（versions/&lt;name&gt;）的读取、重命名、删除和文件夹打开。</summary>
 public static class InstanceService
 {
-    public static string DirFor(string name) => Path.Combine(GamePaths.VersionsDir, name);
+    public static string DirFor(string name) => Path.Combine(GamePaths.VersionsDir, SafePaths.FileName(name));
 
     /// <summary>版本隔离时游戏目录就是实例目录，否则是游戏根目录；引用实例强制隔离。</summary>
     public static string GameDirFor(string name)
@@ -43,7 +43,9 @@ public static class InstanceService
 
     public static string ModsDirFor(string name) => Path.Combine(GameDirFor(name), "mods");
 
-    public static InstanceInfo GetInfo(string name)
+    public static InstanceInfo GetInfo(string name) => GetInfo(name, includeModCount: true);
+
+    internal static InstanceInfo GetInfo(string name, bool includeModCount)
     {
         var dir = DirFor(name);
         var jsonPath = Path.Combine(dir, $"{name}.json");
@@ -105,7 +107,7 @@ public static class InstanceService
             GameVersion = baseVersion ?? inheritsFrom ?? versionId,
             Loader = loader,
             Path = dir,
-            ModCount = CountMods(name),
+            ModCount = includeModCount ? CountMods(name) : 0,
         };
     }
 
@@ -182,8 +184,12 @@ public static class InstanceService
 
     public static void Rename(string oldName, string newName)
     {
+        using var operation = DataOperationGate.EnterOperation();
+        SafePaths.FileName(oldName);
+        SafePaths.FileName(newName);
         var oldDir = DirFor(oldName);
         var newDir = DirFor(newName);
+        using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Exclusive, oldDir, newDir);
 
         if (!Directory.Exists(oldDir))
             throw new InvalidOperationException($"实例「{oldName}」不存在。");
@@ -236,7 +242,10 @@ public static class InstanceService
 
     public static void Delete(string name)
     {
+        using var operation = DataOperationGate.EnterOperation();
+        SafePaths.FileName(name);
         var dir = DirFor(name);
+        using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Exclusive, dir);
         if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
 
         InstanceSettings.Delete(name);
@@ -262,43 +271,11 @@ public static class InstanceService
             // 目录不存在 / 无权限时仍然尝试打开
         }
 
-        // 1) cmd start：和打开网页同一套做法，最稳
+        // 不把用户选择的目录拼进 cmd.exe 或 explorer 参数。
         try
         {
-            Process.Start(new ProcessStartInfo("cmd.exe", $"/c start \"\" \"{path}\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = Environment.SystemDirectory,
-            })?.Dispose();
-
-            AppLog.Info($"open folder via cmd: {path}");
-            return null;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "open folder via cmd");
-        }
-
-        // 2) 直接拉 explorer
-        try
-        {
-            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"")
-            {
-                UseShellExecute = true,
-            })?.Dispose();
-
-            AppLog.Info($"open folder via explorer: {path}");
-            return null;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "open folder via explorer");
-        }
-
-        // 3) ShellExecute 目录
-        try
-        {
+            path = Path.GetFullPath(path);
+            if (!Directory.Exists(path)) return "目录不存在。";
             Process.Start(new ProcessStartInfo
             {
                 FileName = path,

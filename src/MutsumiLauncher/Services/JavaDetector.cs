@@ -27,8 +27,9 @@ public static class JavaDetector
 {
     private static readonly Regex VersionPattern = new("version \"([^\"]+)\"", RegexOptions.Compiled);
 
-    public static async Task<IReadOnlyList<JavaRuntime>> DetectAsync()
+    public static async Task<IReadOnlyList<JavaRuntime>> DetectAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var candidates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         void Add(string? exe, string source)
@@ -72,8 +73,9 @@ public static class JavaDetector
         var ownRuntime = JavaRuntimeService.RuntimeRoot;
         if (Directory.Exists(ownRuntime))
         {
-            foreach (var exe in SafeEnumerateFiles(ownRuntime, "java.exe"))
+            foreach (var dir in SafeEnumerateDirectories(ownRuntime).Where(dir => Path.GetFileName(dir).StartsWith("jre-", StringComparison.OrdinalIgnoreCase)))
             {
+                var exe = Path.Combine(dir, "bin", "java.exe");
                 if (exe.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
                     Add(exe, "启动器运行时");
             }
@@ -99,7 +101,8 @@ public static class JavaDetector
 
         foreach (var (exe, source) in candidates)
         {
-            var runtime = await ProbeAsync(exe, source);
+            cancellationToken.ThrowIfCancellationRequested();
+            var runtime = await ProbeAsync(exe, source, cancellationToken);
             if (runtime is null) continue;
 
             // 同一份 Java 常被多个来源命中，按 exe 去重即可；这里再按 home 去重
@@ -150,12 +153,15 @@ public static class JavaDetector
         }
     }
 
-    private static async Task<JavaRuntime?> ProbeAsync(string exe, string source)
+    internal static async Task<JavaRuntime?> ProbeAsync(string exe, string source,
+        CancellationToken cancellationToken = default, bool execute = false)
     {
         var home = Path.GetDirectoryName(Path.GetDirectoryName(exe));
         if (string.IsNullOrWhiteSpace(home)) return null;
 
-        var version = ReadReleaseVersion(home) ?? await ReadProcessVersionAsync(exe);
+        cancellationToken.ThrowIfCancellationRequested();
+        var version = execute ? await ReadProcessVersionAsync(exe, cancellationToken)
+            : ReadReleaseVersion(home) ?? await ReadProcessVersionAsync(exe, cancellationToken);
         if (string.IsNullOrWhiteSpace(version)) return null;
 
         var major = ParseMajor(version);
@@ -195,7 +201,7 @@ public static class JavaDetector
         return null;
     }
 
-    private static async Task<string?> ReadProcessVersionAsync(string exe)
+    private static async Task<string?> ReadProcessVersionAsync(string exe, CancellationToken cancellationToken)
     {
         try
         {
@@ -207,26 +213,20 @@ public static class JavaDetector
                 CreateNoWindow = true,
             };
 
-            using var process = Process.Start(startInfo);
-            if (process is null) return null;
-
-            var stderr = await process.StandardError.ReadToEndAsync();
-            var stdout = await process.StandardOutput.ReadToEndAsync();
-
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await process.WaitForExitAsync(timeout.Token);
-
-            var text = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
-            var match = VersionPattern.Match(text);
+            var result = await InstallerProcess.RunAsync(startInfo, TimeSpan.FromSeconds(5), cancellationToken);
+            if (result.ExitCode != 0) return null;
+            var match = VersionPattern.Match(result.Output);
             return match.Success ? match.Groups[1].Value : null;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (ProcessCleanupException) { throw; }
         catch
         {
             return null;
         }
     }
 
-    private static int ParseMajor(string version)
+    internal static int ParseMajor(string version)
     {
         var text = version.Trim();
         var parts = text.Split('.', '_', '-', '+');

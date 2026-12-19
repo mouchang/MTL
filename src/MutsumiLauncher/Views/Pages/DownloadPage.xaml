@@ -3,18 +3,17 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              FontFamily="{StaticResource UiFont}">
 
-    <Grid Margin="18,2,18,18">
+    <Grid Margin="{StaticResource MainSidebarPageMargin}">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="300" />
+            <ColumnDefinition Width="{StaticResource MainSidebarColumnWidth}" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
         <!-- ===== 左侧来源 ===== -->
-        <Border Grid.Column="0" Background="{DynamicResource AvatarCard}" CornerRadius="20"
-                BorderBrush="{DynamicResource PanelBorderSoft}" BorderThickness="1" Padding="12" Margin="0,0,16,0">
+        <Border Style="{StaticResource MainSidebar}">
             <Grid>
                 <!-- 选中高亮：和版本设置侧栏同款 -->
-                <Border x:Name="SourceIndicator" Height="52" Width="270"
+                <Border x:Name="SourceIndicator" Height="52"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
                         CornerRadius="14" Background="{DynamicResource AccentWash}"
                         IsHitTestVisible="False" Opacity="0">

@@ -1,13 +1,11 @@
 <Window x:Class="MutsumiLauncher.Views.FirstRunDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="欢迎使用 Mutsumi Launcher" Width="560" SizeToContent="Height"
-        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
-        ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
-        FontFamily="{StaticResource UiFont}">
+        Title="欢迎使用 Mutsumi Launcher" Width="560" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        Style="{StaticResource FloatingDialogWindow}">
 
     <!-- 不加 DropShadowEffect：透明窗口里阴影会被窗口边界裁成一个半透明方块 -->
-    <Border Background="{DynamicResource SurfaceFloat}" CornerRadius="20" Padding="26,22"
+    <Border Style="{StaticResource FloatingDialogSurface}" CornerRadius="20" Padding="26,22"
             BorderBrush="{DynamicResource CardBorder}" BorderThickness="1">
         <StackPanel>
             <TextBlock Text="欢迎使用 Mutsumi Launcher" FontSize="20" FontWeight="SemiBold"

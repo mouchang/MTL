@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace MutsumiLauncher.Services;
 
-/// <summary>启动器配置（%LOCALAPPDATA%\Mutsumi Launcher\config.json，不可写时退回 data\）。</summary>
+/// <summary>启动器配置（数据目录下的 config.json；敏感字段使用当前 Windows 用户 DPAPI）。</summary>
 public sealed class AppConfig
 {
     public string PlayerName { get; set; } = string.Empty;
@@ -36,6 +36,7 @@ public sealed class AppConfig
     public string MicrosoftClientId { get; set; } = "15263b9d-c342-48cb-8a6e-8c6ca4bfb433";
 
     /// <summary>Modrinth Personal Access Token（也可用环境变量 MTL_MODRINTH_TOKEN）。</summary>
+    [JsonConverter(typeof(ProtectedSecretConverter))]
     public string ModrinthToken { get; set; } = string.Empty;
 
     /// <summary>
@@ -112,53 +113,78 @@ public sealed class AppConfig
 
 
     private static readonly string ConfigPath = Path.Combine(AppPaths.DataRoot, "config.json");
+    internal static string? PendingDataRoot { get; set; }
+    internal static object PersistenceGate => SaveGate;
 
     private static AppConfig? _current;
+    private static readonly object SaveGate = new();
 
     public static AppConfig Current => _current ??= Load();
 
     public static AppConfig Load()
     {
-        try
-        {
-            if (File.Exists(ConfigPath))
-            {
-                var json = File.ReadAllText(ConfigPath);
-                var config = JsonSerializer.Deserialize<AppConfig>(json);
-                if (config is not null)
-                {
-                    // 老配置默认是 direct，用户没手动选过就迁移到「自动」
-                    if (!config.NetworkModeChosen
-                        && config.NetworkMode.Equals("direct", StringComparison.OrdinalIgnoreCase))
-                    {
-                        config.NetworkMode = "auto";
-                        config.Save();
-                    }
+        var config = ConfigurationStore.Load<AppConfig>(ConfigPath, Validate, ConfirmRecovery);
+        if (!config.NetworkModeChosen && config.NetworkMode.Equals("direct", StringComparison.OrdinalIgnoreCase))
+            config.NetworkMode = "auto";
+        config.Save();
+        return config;
+    }
 
+    internal static Func<string, bool>? ConfirmRecovery { get; set; }
 
-                    return config;
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "load config");
-        }
-
-        return new AppConfig();
+    internal static void Validate(AppConfig config)
+    {
+        // JSON 可以显式把非空属性设为 null；拒绝而不是在后续初始化中崩溃/覆写。
+        foreach (var property in typeof(AppConfig).GetProperties().Where(p => p.CanWrite && !p.PropertyType.IsValueType))
+            if (property.GetValue(config) is null) throw new InvalidDataException("配置字段不能为空：" + property.Name);
+        if (config.Accounts.Any(a => a is null || a.Name is null || a.Type is null || a.Uuid is null
+            || a.AccessToken is null || a.RefreshToken is null || a.ExpiresAt is null))
+            throw new InvalidDataException("账号配置不完整。");
     }
 
     public void Save()
     {
-        try
+        if (!TrySave(out var error)) throw new ConfigurationPersistenceException("配置未保存：" + error);
+    }
+
+    public bool TrySave(out string? error)
+    {
+        lock (SaveGate)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
-            var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(ConfigPath, json);
+            try
+            {
+                // 先序列化：DPAPI 失败时不修改旧配置，绝不回退为明文。
+                Validate(this);
+                var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+                WriteSnapshot(ConfigPath, PendingDataRoot is null ? null : Path.Combine(PendingDataRoot, "config.json"), json);
+                error = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error(ex, "save config");
+                error = ex.Message;
+                return false;
+            }
         }
-        catch (Exception ex)
+    }
+
+    internal static void WriteSnapshot(string activePath, string? pendingPath, string json)
+    {
+        // 待生效配置同步失败时不得返回成功；旧配置写入失败则回滚待生效快照。
+        var previous = pendingPath is not null && File.Exists(pendingPath) ? File.ReadAllText(pendingPath) : null;
+        if (pendingPath is not null) AtomicFile.WriteText(pendingPath, json);
+        try { AtomicFile.WriteText(activePath, json); }
+        catch
         {
-            AppLog.Error(ex, "save config");
+            if (pendingPath is not null)
+            {
+                if (previous is not null) AtomicFile.WriteText(pendingPath, previous);
+                else File.Delete(pendingPath);
+            }
+            throw;
         }
+        ConfigurationStore.Snapshot(activePath, json);
+        if (pendingPath is not null) ConfigurationStore.Snapshot(pendingPath, json);
     }
 }

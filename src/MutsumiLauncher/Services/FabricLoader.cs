@@ -51,6 +51,7 @@ public sealed class FabricLoader
                 return await Http.GetStringAsync(endpoint.Url.TrimEnd('/') + "/" + relative,
                     cancellationToken);
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 last = ex;
@@ -67,17 +68,22 @@ public sealed class FabricLoader
         CancellationToken cancellationToken = default)
     {
         progress?.Report(new InstallProgress(5, "获取 Fabric 配置…"));
+        using var operation = DataOperationGate.EnterOperation();
+        SafePaths.FileName(gameVersion);
+        SafePaths.FileName(loaderVersion);
         var json = await GetProfileJsonAsync(gameVersion, loaderVersion, cancellationToken);
 
         var id = string.IsNullOrWhiteSpace(instanceName)
             ? $"fabric-loader-{loaderVersion}-{gameVersion}"
             : instanceName.Trim();
-        var versionDir = Path.Combine(GamePaths.VersionsDir, id);
-        Directory.CreateDirectory(versionDir);
-        await File.WriteAllTextAsync(Path.Combine(versionDir, $"{id}.json"), json, cancellationToken);
-
+        var versionDir = ManifestPaths.VersionDirectory(GamePaths.VersionsDir, id);
+        using var instance = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, versionDir);
+        using var transaction = new InstallationTransaction(GamePaths.VersionsDir, id);
+        versionDir = transaction.DirectoryPath;
         var detail = JsonSerializer.Deserialize<VersionDetail>(json)
-                     ?? throw new InvalidOperationException("Fabric 配置解析失败");
+                      ?? throw new InvalidOperationException("Fabric 配置解析失败");
+        ManifestPaths.ValidateVersion(detail, GamePaths.LibrariesDir, GamePaths.AssetsDir);
+        await File.WriteAllTextAsync(SafePaths.ResolveFile(versionDir, $"{id}.json"), json, cancellationToken);
 
         var libraries = detail.Libraries;
         var jobs = new List<(IReadOnlyList<DownloadEndpoint> Endpoints, string Target)>();
@@ -87,7 +93,8 @@ public sealed class FabricLoader
             var path = MavenPath(library.Name);
             if (path is null) continue;
 
-            var target = Path.Combine(GamePaths.LibrariesDir, path);
+            var target = SafePaths.ResolveFile(GamePaths.LibrariesDir, path);
+            SafePaths.ResolveFile(GamePaths.LibrariesDir, path + ".part");
             if (File.Exists(target)) continue;
 
             var baseUrl = string.IsNullOrWhiteSpace(library.Url)
@@ -111,22 +118,13 @@ public sealed class FabricLoader
                 $"下载 Fabric 依赖 {done}/{jobs.Count}…"));
         }));
 
+        InstallationTransaction.RenameProfile(versionDir, id, id);
+        transaction.Commit(cancellationToken);
         progress?.Report(new InstallProgress(100, "Fabric 安装完成"));
         AppLog.Info($"fabric installed: {id}");
         return id;
     }
 
-    private static string? MavenPath(string coordinates)
-    {
-        var parts = coordinates.Split(':');
-        if (parts.Length < 3) return null;
-
-        var group = parts[0].Replace('.', '/');
-        var artifact = parts[1];
-        var version = parts[2];
-        var classifier = parts.Length > 3 ? "-" + parts[3] : string.Empty;
-
-        return $"{group}/{artifact}/{version}/{artifact}-{version}{classifier}.jar";
-    }
+    private static string? MavenPath(string coordinates) => GameLauncher.MavenPathFromName(coordinates);
 
 }

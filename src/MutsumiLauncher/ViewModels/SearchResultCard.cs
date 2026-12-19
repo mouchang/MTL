@@ -11,7 +11,7 @@ public sealed class SearchResultCard : INotifyPropertyChanged
 {
     private ModrinthItem _current;
 
-    public SearchResultCard(IEnumerable<ResourceHit> hits)
+    public SearchResultCard(IEnumerable<ResourceHit> hits, Func<ModrinthItem, string?>? chineseTitle = null)
     {
         Items = hits
             .Select(hit => new ModrinthItem { Hit = hit.Hit, Platform = hit.Platform })
@@ -20,6 +20,8 @@ public sealed class SearchResultCard : INotifyPropertyChanged
         if (Items.Count == 0) throw new ArgumentException("至少需要一条结果", nameof(hits));
 
         _current = Items[0];
+        foreach (var item in Items)
+            _chineseTitles[item] = chineseTitle?.Invoke(item);
 
         foreach (var item in Items) item.PropertyChanged += OnItemChanged;
     }
@@ -40,17 +42,17 @@ public sealed class SearchResultCard : INotifyPropertyChanged
 
     public string Title => _current.Title;
 
-    private string? _chineseTitle;
+    private readonly Dictionary<ModrinthItem, string?> _chineseTitles = new();
 
     /// <summary>译名表里的中文名（没有就隐藏这一行）。</summary>
     public string? ChineseTitle
     {
-        get => _chineseTitle;
+        get => _chineseTitles.GetValueOrDefault(_current);
         set
         {
-            if (_chineseTitle == value) return;
+            if (ChineseTitle == value) return;
 
-            _chineseTitle = value;
+            _chineseTitles[_current] = value;
             foreach (var name in new[]
                      {
                          nameof(ChineseTitle), nameof(ChineseTitleVisibility),
@@ -63,20 +65,20 @@ public sealed class SearchResultCard : INotifyPropertyChanged
     }
 
     public System.Windows.Visibility ChineseTitleVisibility =>
-        string.IsNullOrWhiteSpace(_chineseTitle)
+        string.IsNullOrWhiteSpace(ChineseTitle)
             ? System.Windows.Visibility.Collapsed
             : System.Windows.Visibility.Visible;
 
     /// <summary>主标题：有中文名时用中文，否则用原名。</summary>
     public string PrimaryTitle =>
-        string.IsNullOrWhiteSpace(_chineseTitle) ? _current.Title : _chineseTitle!;
+        string.IsNullOrWhiteSpace(ChineseTitle) ? _current.Title : ChineseTitle!;
 
     /// <summary>副标题：有中文名时下面显示原名。</summary>
     public string SecondaryTitle =>
-        string.IsNullOrWhiteSpace(_chineseTitle) ? string.Empty : _current.Title;
+        string.IsNullOrWhiteSpace(ChineseTitle) ? string.Empty : _current.Title;
 
     public System.Windows.Visibility SecondaryTitleVisibility =>
-        string.IsNullOrWhiteSpace(_chineseTitle)
+        string.IsNullOrWhiteSpace(ChineseTitle)
             ? System.Windows.Visibility.Collapsed
             : System.Windows.Visibility.Visible;
 
@@ -118,7 +120,9 @@ public sealed class SearchResultCard : INotifyPropertyChanged
                  {
                      nameof(Current), nameof(ModrinthSelected), nameof(CurseForgeSelected),
                      nameof(Title), nameof(Author), nameof(Description), nameof(Initial),
-                     nameof(Meta), nameof(IconUrl), nameof(IconPath), nameof(PlaceholderVisibility),
+                      nameof(Meta), nameof(IconUrl), nameof(IconPath), nameof(PlaceholderVisibility),
+                      nameof(ChineseTitle), nameof(ChineseTitleVisibility), nameof(PrimaryTitle), nameof(SecondaryTitle),
+                      nameof(SecondaryTitleVisibility), nameof(TagsText), nameof(TagsVisibility),
                  })
         {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
@@ -129,7 +133,10 @@ public sealed class SearchResultCard : INotifyPropertyChanged
     {
         if (!ReferenceEquals(sender, _current)) return;
         if (e.PropertyName == nameof(ModrinthItem.IconPath))
+        {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IconPath)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PlaceholderVisibility)));
+        }
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

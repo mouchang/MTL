@@ -89,14 +89,13 @@ public partial class LaunchPanelView : UserControl
     {
         if (!_running) return;
 
-        var process = GameLauncher.ActiveProcess;
-
-        if (process is not null && !process.HasExited) return;
+        var process = GameLauncher.ProcessState;
+        if (process.Running) return;
 
         _running = false;
         _timer.Stop();
 
-        var exitCode = GameLauncher.LastExitCode ?? 0;
+        var exitCode = process.ExitCode ?? -1;
 
         if (exitCode == 0)
         {
@@ -148,7 +147,7 @@ public partial class LaunchPanelView : UserControl
             var lines = (LogBody.Text + chunk).Split('\n');
             var trimmed = lines.Length > 200 ? lines[^200..] : lines;
 
-            LogBody.Text = string.Join("\n", trimmed);
+            LogBody.Text = LogRedactor.Redact(string.Join("\n", trimmed));
             LogScroll.ScrollToEnd();
         }
         catch (Exception ex)

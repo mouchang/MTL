@@ -78,6 +78,45 @@
             <Button x:Name="LaunchButton" Content="启动游戏" Style="{StaticResource LaunchButton}"
                     HorizontalAlignment="Left" Margin="0,20,0,0" Click="Launch_Click" />
         </StackPanel>
-    
+
+            <!-- 官方更新公告 -->
+            <Border x:Name="PatchCard" Style="{StaticResource GlassCard}"
+                    Width="560" MinHeight="280" Margin="0,22,36,22"
+                    HorizontalAlignment="Right" VerticalAlignment="Stretch">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="22,16,22,8">
+                        <StackPanel>
+                            <TextBlock Text="官方更新公告" Style="{StaticResource H2}" />
+                            <TextBlock x:Name="PatchMetaText" Style="{StaticResource Caption}"
+                                       Margin="0,4,0,0" Text="正在加载…" />
+                        </StackPanel>
+                        <ComboBox x:Name="PatchVersionCombo" Style="{StaticResource MtlComboBox}"
+                                  Width="206" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                  IsEditable="True" IsTextSearchEnabled="False" StaysOpenOnEdit="True"
+                                  ToolTip="输入版本号可搜索（如 26.4、快照），也可以下拉选择"
+                                  SelectionChanged="PatchVersion_SelectionChanged"
+                                  DropDownClosed="PatchVersionCombo_DropDownClosed"
+                                  PreviewKeyDown="PatchVersion_PreviewKeyDown" />
+                    </Grid>
+
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                        <StackPanel x:Name="PatchBodyPanel" Margin="22,2,22,10" />
+                    </ScrollViewer>
+
+                    <StackPanel Grid.Row="2" Margin="22,0,22,12">
+                        <CheckBox x:Name="PatchWikiToggle" Style="{StaticResource MtlCheckBox}"
+                                  Content="显示英文原文" Click="PatchWikiToggle_Click" />
+                        <TextBlock x:Name="PatchSourceText" Style="{StaticResource Caption}" Margin="0,4,0,0"
+                                   Text="翻译来自 中文 Minecraft Wiki · zh.minecraft.wiki（CC BY-NC-SA 3.0）" />
+                    </StackPanel>
+                </Grid>
+            </Border>
 </Grid>
 </UserControl>

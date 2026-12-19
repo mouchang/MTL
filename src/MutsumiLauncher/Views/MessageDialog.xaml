@@ -2,19 +2,11 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Mutsumi Launcher"
-        Width="460" SizeToContent="Height"
-        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
-        ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
-        FontFamily="{StaticResource UiFont}"
-        TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale"
-        UseLayoutRounding="True" SnapsToDevicePixels="True">
+        Width="460" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        Style="{StaticResource FloatingDialogAlignedWindow}">
 
     <Grid Margin="24">
-        <Border Background="{DynamicResource SurfaceFloat}" CornerRadius="18">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="30" ShadowDepth="6" Direction="270"
-                                  Opacity="0.25" Color="{DynamicResource ShadowColor}" />
-            </Border.Effect>
+        <Border Style="{StaticResource FloatingDialogCard}">
             <StackPanel Margin="24,20,24,20">
                 <TextBlock x:Name="TitleText" FontSize="17" FontWeight="SemiBold"
                            Foreground="{DynamicResource Ink}" />

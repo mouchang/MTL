@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
   pull_request:
   workflow_dispatch:
 
@@ -28,6 +28,9 @@ jobs:
 
       - name: Build
         run: dotnet build -c ${{ matrix.configuration }} --no-restore
+
+      - name: Security regression tests
+        run: dotnet run --project tests/MutsumiLauncher.SecurityTests -c ${{ matrix.configuration }} --no-build
 
       - name: Publish (Release only)
         if: matrix.configuration == 'Release'

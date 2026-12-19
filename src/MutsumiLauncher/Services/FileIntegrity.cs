@@ -15,9 +15,9 @@ public static class FileIntegrity
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists || info.Length == 0) return false;
+            if (!info.Exists || info.Length == 0 && size != 0) return false;
 
-            if (size is > 0 && info.Length != size.Value) return false;
+            if (size is >= 0 && info.Length != size.Value) return false;
             if (string.IsNullOrWhiteSpace(sha1)) return true;
 
             return Sha1Of(path).Equals(sha1.Trim(), StringComparison.OrdinalIgnoreCase);
@@ -29,10 +29,20 @@ public static class FileIntegrity
         }
     }
 
-    public static string Sha1Of(string path)
+    public static string Sha1Of(string path, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             81920, FileOptions.SequentialScan);
-        return Convert.ToHexString(SHA1.HashData(stream));
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        var buffer = new byte[81920];
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            hash.AppendData(buffer, 0, read);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return Convert.ToHexString(hash.GetHashAndReset());
     }
 }

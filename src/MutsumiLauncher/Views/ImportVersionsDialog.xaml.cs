@@ -47,6 +47,13 @@ public partial class ImportVersionsDialog : Window
         InitializeComponent();
 
         _root = root;
+        Closing += (_, e) =>
+        {
+            if (!_busy) return;
+            _cts?.Cancel();
+            e.Cancel = true;
+            StatusText.Text = "正在停止导入，请等待文件操作结束。";
+        };
         SourceText.Text = root;
 
         foreach (var version in versions)
@@ -90,13 +97,14 @@ public partial class ImportVersionsDialog : Window
             return;
         }
 
-        if (DeleteWholeCheck.IsChecked == true)
+        var options = new MinecraftImportService.Options(
+            CopySharedCheck.IsChecked == true,
+            DeleteSourceCheck.IsChecked == true,
+            DeleteWholeSource: false);
+        if (options.DeleteSourceVersions && !options.CopySharedFiles)
         {
-            var confirm = MessageDialog.Show(this, "确认删除源目录",
-                $"全部导入成功后会删除整个 {_root}。\n\n这个操作不可恢复，确定吗？",
-                "确定删除", "取消");
-
-            if (!confirm) return;
+            StatusText.Text = "删除源版本前，请先勾选补齐 libraries / assets。";
+            return;
         }
 
         _busy = true;
@@ -106,11 +114,6 @@ public partial class ImportVersionsDialog : Window
         Progress.Value = 0;
 
         _cts = new CancellationTokenSource();
-
-        var options = new MinecraftImportService.Options(
-            CopySharedCheck.IsChecked == true,
-            DeleteSourceCheck.IsChecked == true,
-            DeleteWholeCheck.IsChecked == true);
 
         var progress = new Progress<MinecraftImportService.Progress>(p =>
         {
@@ -130,15 +133,19 @@ public partial class ImportVersionsDialog : Window
                           (result.Bytes > 0 ? $"，共 {PathMigrator.FormatSize(result.Bytes)}" : string.Empty);
 
             if (result.Failed.Count > 0)
-                summary += $"；{result.Failed.Count} 个失败：" +
-                           string.Join("、", result.Failed.Take(3).Select(item => item.Name));
+                summary += $"；{result.Failed.Count} 项未完成";
 
             StatusText.Text = summary;
 
             if (result.Imported.Count > 0)
             {
-                MessageDialog.Show(this, "导入完成", summary, "好的", null);
+                MessageDialog.Show(this, "导入完成", FormatResultDetails(summary, result.Failed), "好的", null);
+                _busy = false;
                 DialogResult = true;
+            }
+            else if (result.Failed.Count > 0)
+            {
+                MessageDialog.Show(this, "导入未完成", FormatResultDetails(summary, result.Failed), "好的", null);
             }
         }
         catch (OperationCanceledException)
@@ -158,6 +165,16 @@ public partial class ImportVersionsDialog : Window
             _cts?.Dispose();
             _cts = null;
         }
+    }
+
+    private static string FormatResultDetails(string summary, IReadOnlyList<(string Name, string Reason)> failures)
+    {
+        if (failures.Count == 0) return summary;
+
+        // 保持弹窗正文有限；恢复路径来自源清理失败（该阶段只在前面没有失败时执行）。
+        var details = string.Join("\n", failures.Take(3).Select(item => $"{item.Name}：{item.Reason}"));
+        if (failures.Count > 3) details += $"\n另有 {failures.Count - 3} 项未显示。";
+        return $"{summary}\n\n{details}";
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)

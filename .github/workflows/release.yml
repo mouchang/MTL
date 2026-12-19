@@ -45,11 +45,16 @@ jobs:
           "channel=$channel" >> $env:GITHUB_OUTPUT
           "title=$title" >> $env:GITHUB_OUTPUT
 
-      - name: Remove previous release
+      - name: Security regression tests
+        run: dotnet run --project tests/MutsumiLauncher.SecurityTests -c Release
+
+      - name: Check update signing configuration
         env:
-          GH_TOKEN: ${{ github.token }}
+          MTL_UPDATE_SIGNING_KEY: ${{ secrets.MTL_UPDATE_SIGNING_KEY }}
         shell: pwsh
-        run: gh release delete "${{ steps.version.outputs.tag }}" --yes 2>$null; exit 0
+        run: |
+          if (-not (Test-Path 'src/MutsumiLauncher/Assets/update-public-key.pem')) { throw '缺少内置更新公钥，拒绝发布' }
+          if ([string]::IsNullOrWhiteSpace($env:MTL_UPDATE_SIGNING_KEY)) { throw '缺少 MTL_UPDATE_SIGNING_KEY，拒绝发布未签名更新' }
 
       - name: Publish
         run: >
@@ -78,6 +83,15 @@ jobs:
             (Join-Path (Get-Location) $target),
             [IO.Compression.CompressionLevel]::Optimal, $false)
           if (-not (Test-Path $target)) { throw "没有产出便携包" }
+
+      - name: Sign and verify update manifest
+        env:
+          MTL_UPDATE_SIGNING_KEY: ${{ secrets.MTL_UPDATE_SIGNING_KEY }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:MTL_UPDATE_SIGNING_KEY)) { throw '缺少 MTL_UPDATE_SIGNING_KEY，拒绝发布未签名更新' }
+          dotnet run --project tools/MutsumiLauncher.SecurityTool -c Release -- sign '${{ steps.version.outputs.version }}' 'dist/MutsumiLauncher-${{ steps.version.outputs.version }}-Setup.exe' dist
+          if ($LASTEXITCODE -ne 0) { throw '更新清单签名或内置公钥验证失败' }
 
       - name: Extract release notes
         shell: pwsh
@@ -126,6 +140,9 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ${{ steps.version.outputs.title }}
           body_path: .github/release-notes.generated.md
+          fail_on_unmatched_files: true
           files: |
             dist/MutsumiLauncher-${{ steps.version.outputs.version }}-Setup.exe
             dist/MutsumiLauncher-${{ steps.version.outputs.version }}-portable.zip
+            dist/update-manifest.json
+            dist/update-manifest.sig

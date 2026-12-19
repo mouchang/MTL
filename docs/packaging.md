@@ -7,11 +7,15 @@
 1. `dotnet publish` 自包含发布（含 VC++ 运行库，见下）；
 2. 安装 Inno Setup 6.7+ 并编译 `installer/MutsumiLauncher.iss`；
 3. 打包便携版 `MutsumiLauncher-<版本>-portable.zip`；
-4. 创建 GitHub Release，上传 `Setup.exe` 与 `portable.zip`。
+4. 使用 `MTL_UPDATE_SIGNING_KEY` 签名并验证更新清单；
+5. 创建/更新 GitHub Release，上传 `Setup.exe`、`portable.zip`、`update-manifest.json` 和 `update-manifest.sig`。
+
+首次发布前必须配置内置公钥 `src/MutsumiLauncher/Assets/update-public-key.pem` 和 Actions Secret `MTL_UPDATE_SIGNING_KEY`（PKCS#8 PEM 私钥）。私钥只保存在仓库外，不得提交。
+缺少密钥或签名失败会终止发布；不再提前删除已有 Release。
 
 ```bash
-git tag v1.1.4
-git push origin v1.1.4
+git tag v1.1.5
+git push origin v1.1.5
 ```
 
 也可以在 Actions → Release → Run workflow 手动输入 tag。Release 标题由 tag 自动生成：
@@ -27,10 +31,10 @@ git push origin v1.1.4
 # 1. 自包含发布
 dotnet publish src/MutsumiLauncher/MutsumiLauncher.csproj `
   -c Release -r win-x64 --self-contained true `
-  -p:Version=1.1.4 -p:DebugType=None -o dist\publish
+  -p:Version=1.1.5 -p:DebugType=None -o dist\publish
 
-# 2. 编译安装器（输出 dist\MutsumiLauncher-1.1.4-Setup.exe）
-"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAPP_VERSION=1.1.4 installer\MutsumiLauncher.iss
+# 2. 编译安装器（输出 dist\MutsumiLauncher-1.1.5-Setup.exe）
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAPP_VERSION=1.1.5 installer\MutsumiLauncher.iss
 ```
 
 安装器行为：

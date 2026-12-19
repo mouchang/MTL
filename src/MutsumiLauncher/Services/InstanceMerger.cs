@@ -11,15 +11,33 @@ namespace MutsumiLauncher.Services;
 /// </summary>
 public static class InstanceMerger
 {
+    internal static void CloneVanilla(string vanillaDirectory, string vanillaId, string targetDirectory, string instanceName)
+    {
+        SafePaths.FileName(vanillaId);
+        SafePaths.FileName(instanceName);
+        var profile = JsonNode.Parse(File.ReadAllText(Path.Combine(vanillaDirectory, vanillaId + ".json"))) as JsonObject
+                      ?? throw new InvalidDataException("原版 JSON 解析失败。");
+        profile["id"] = instanceName;
+        profile["mtlBaseVersion"] = vanillaId;
+        profile.Remove("jar");
+        Directory.CreateDirectory(targetDirectory);
+        AtomicFile.WriteText(SafePaths.ResolveFile(targetDirectory, instanceName + ".json"), profile.ToJsonString());
+        File.Copy(Path.Combine(vanillaDirectory, vanillaId + ".jar"), SafePaths.ResolveFile(targetDirectory, instanceName + ".jar"));
+    }
+
     /// <param name="useLoaderJar">
     /// 加载器安装器产出了自己的客户端 jar 时（OptiFine 会打补丁）用它，否则复制原版 jar。
     /// </param>
     public static string Merge(string vanillaId, string loaderId, string instanceName,
-        IProgress<InstallProgress>? progress = null, bool useLoaderJar = false)
+        IProgress<InstallProgress>? progress = null, bool useLoaderJar = false, CancellationToken cancellationToken = default)
+        => MergeCore(GamePaths.VersionsDir, vanillaId, loaderId, instanceName, progress, useLoaderJar, cancellationToken);
+
+    internal static string MergeCore(string versions, string vanillaId, string loaderId, string instanceName,
+        IProgress<InstallProgress>? progress = null, bool useLoaderJar = false, CancellationToken cancellationToken = default)
     {
-        var vanillaDir = Path.Combine(GamePaths.VersionsDir, vanillaId);
-        var loaderDir = Path.Combine(GamePaths.VersionsDir, loaderId);
-        var targetDir = Path.Combine(GamePaths.VersionsDir, instanceName);
+        var vanillaDir = ManifestPaths.VersionDirectory(versions, vanillaId);
+        var loaderDir = ManifestPaths.VersionDirectory(versions, loaderId);
+        var targetDir = ManifestPaths.VersionDirectory(versions, instanceName);
 
         var vanillaJsonPath = Path.Combine(vanillaDir, $"{vanillaId}.json");
         var loaderJsonPath = Path.Combine(loaderDir, $"{loaderId}.json");
@@ -32,12 +50,16 @@ public static class InstanceMerger
 
         progress?.Report(new InstallProgress(92, "合并版本文件…"));
 
-        Directory.CreateDirectory(targetDir);
+        using var operation = DataOperationGate.EnterOperation();
+        using var instances = InstanceOperationGate.Enter(InstanceOperationGate.Kind.Use, vanillaDir, loaderDir, targetDir);
+        using var transaction = new InstallationTransaction(versions, instanceName);
+        targetDir = transaction.DirectoryPath;
 
         var vanilla = JsonNode.Parse(File.ReadAllText(vanillaJsonPath)) as JsonObject
                       ?? throw new InvalidOperationException("原版 JSON 解析失败");
         var loader = JsonNode.Parse(File.ReadAllText(loaderJsonPath)) as JsonObject
-                     ?? throw new InvalidOperationException("加载器 JSON 解析失败");
+                      ?? throw new InvalidOperationException("加载器 JSON 解析失败");
+        var baseVersion = vanilla["mtlBaseVersion"]?.GetValue<string>() ?? vanillaId;
 
         MergeObject(vanilla, loader);
 
@@ -47,7 +69,7 @@ public static class InstanceMerger
         vanilla["id"] = instanceName;
 
         // 记录合并前的原版版本，供「安装新 Mod」等场景还原游戏版本
-        vanilla["mtlBaseVersion"] = vanillaId;
+        vanilla["mtlBaseVersion"] = baseVersion;
 
         // 有 arguments 对象时，旧式 minecraftArguments 会与启动器自己拼的参数冲突（重复 -cp / 主类）
         if (vanilla["arguments"] is JsonObject)
@@ -74,33 +96,19 @@ public static class InstanceMerger
             }
         }
 
-        File.WriteAllText(Path.Combine(targetDir, $"{instanceName}.json"),
+        AtomicFile.WriteText(SafePaths.ResolveFile(targetDir, $"{instanceName}.json"),
             vanilla.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
         // 实例 jar：加载器可能产出打过补丁的客户端 jar（OptiFine），否则用原版 jar
         var loaderJar = Path.Combine(loaderDir, $"{loaderId}.jar");
-        var sourceJar = useLoaderJar && File.Exists(loaderJar)
+        var sourceJar = useLoaderJar
             ? loaderJar
             : Path.Combine(vanillaDir, $"{vanillaId}.jar");
 
-        if (File.Exists(sourceJar))
-        {
-            var targetJar = Path.Combine(targetDir, $"{instanceName}.jar");
-            if (!File.Exists(targetJar) || new FileInfo(targetJar).Length != new FileInfo(sourceJar).Length)
-                File.Copy(sourceJar, targetJar, overwrite: true);
-        }
-
-        // 删除临时的加载器版本目录
-        try
-        {
-            if (Directory.Exists(loaderDir)
-                && !loaderDir.Equals(targetDir, StringComparison.OrdinalIgnoreCase))
-                Directory.Delete(loaderDir, recursive: true);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex, "delete loader temp version");
-        }
+        if (!File.Exists(sourceJar)) throw new InvalidDataException("合并缺少客户端 jar。");
+        File.Copy(sourceJar, SafePaths.ResolveFile(targetDir, $"{instanceName}.jar"));
+        transaction.Commit(cancellationToken);
+        // 只由创建临时目录的调用方清理，不能删除不归本次事务所有的输入。
 
         AppLog.Info($"instance merged: {instanceName} (vanilla={vanillaId}, loader={loaderId})");
         progress?.Report(new InstallProgress(96, "版本合并完成"));

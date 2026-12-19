@@ -9,9 +9,15 @@ namespace MutsumiLauncher.Services;
 public sealed class SpeedLimiter
 {
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _turn = new(1, 1);
+    private readonly Func<double> _now;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private double _tokens;
-    private long _lastTicks;
+    private double _lastTime;
     private long _perSecond;
+
+    public SpeedLimiter() : this(() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency, Task.Delay) { }
+    internal SpeedLimiter(Func<double> now, Func<TimeSpan, CancellationToken, Task> delay) { _now = now; _delay = delay; }
 
     /// <summary>当前限速（字节/秒），0 表示不限速。</summary>
     public long BytesPerSecond
@@ -30,7 +36,7 @@ public sealed class SpeedLimiter
             if (_perSecond == bytesPerSecond) return;
 
             _perSecond = Math.Max(0, bytesPerSecond);
-            _lastTicks = Stopwatch.GetTimestamp();
+            _lastTime = _now();
             _tokens = _perSecond > 0 ? Capacity / 4 : 0;
         }
     }
@@ -38,44 +44,40 @@ public sealed class SpeedLimiter
     /// <summary>预支 <paramref name="bytes"/> 字节额度，不够就等够为止。</summary>
     public async Task AcquireAsync(int bytes, CancellationToken cancellationToken = default)
     {
-        long perSecond;
-        TimeSpan wait;
-
-        lock (_gate)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (bytes <= 0) return;
+        lock (_gate) { if (_perSecond <= 0) return; }
+        await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            perSecond = _perSecond;
-            if (perSecond <= 0) return;
-
-            Refill();
-
-            _tokens -= bytes;
-            if (_tokens >= 0) return;
-
-            var deficit = -_tokens;
-            _tokens = 0;
-            wait = TimeSpan.FromSeconds(deficit / perSecond);
+            var remaining = (double)bytes;
+            while (remaining > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                TimeSpan wait;
+                lock (_gate)
+                {
+                    if (_perSecond <= 0) return;
+                    Refill();
+                    var granted = Math.Min(remaining, _tokens);
+                    _tokens -= granted; remaining -= granted;
+                    if (remaining <= 0) return;
+                    // 每次等待都重新结算真实额度；多个下载不能同时花同一份预算，也不能截断长等待丢弃欠额。
+                    wait = TimeSpan.FromSeconds(Math.Clamp(remaining / _perSecond, .001, .1));
+                }
+                await _delay(wait, cancellationToken).ConfigureAwait(false);
+            }
         }
-
-        if (wait <= TimeSpan.Zero) return;
-
-        // 等待期间不应该再累积额度（这段等待本身就是"还债"），否则实际速度会是设定值的两倍
-        await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(wait.TotalMilliseconds, 1000)),
-            cancellationToken);
-
-        lock (_gate)
-        {
-            _lastTicks = Stopwatch.GetTimestamp();
-            if (_tokens < 0) _tokens = 0;
-        }
+        finally { _turn.Release(); }
     }
 
     private double Capacity => _perSecond > 0 ? Math.Max(128 * 1024, _perSecond / 4.0) : 0;
 
     private void Refill()
     {
-        var now = Stopwatch.GetTimestamp();
-        var elapsed = (now - _lastTicks) / (double)Stopwatch.Frequency;
-        _lastTicks = now;
+        var now = _now();
+        var elapsed = Math.Max(0, now - _lastTime);
+        _lastTime = now;
 
         if (_perSecond <= 0) return;
 

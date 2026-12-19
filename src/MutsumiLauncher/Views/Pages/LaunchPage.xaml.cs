@@ -1,6 +1,8 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using MutsumiLauncher.Services;
@@ -18,6 +20,9 @@ public partial class LaunchPage : UserControl
     public LaunchPage()
     {
         InitializeComponent();
+        PatchVersionCombo.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler(PatchVersionText_TextChanged));
+        PatchVersionCombo.LostKeyboardFocus += PatchVersionCombo_LostKeyboardFocus;
+        SizeChanged += (_, _) => UpdatePatchCardVisibility();
         Loaded += (_, _) =>
         {
             RefreshVersions();
@@ -31,6 +36,7 @@ public partial class LaunchPage : UserControl
             }
 
             ApplyAccount();
+            _ = LoadPatchIndexAsync();
         };
         Unloaded += (_, _) => StopWatchingVersions();
     }
@@ -44,12 +50,15 @@ public partial class LaunchPage : UserControl
         {
             Directory.CreateDirectory(GamePaths.VersionsDir);
 
-            _watcherDebounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
-            _watcherDebounce.Tick += (_, _) =>
+            if (_watcherDebounce is null)
             {
-                _watcherDebounce?.Stop();
-                RefreshVersions();
-            };
+                _watcherDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+                _watcherDebounce.Tick += (_, _) =>
+                {
+                    _watcherDebounce.Stop();
+                    if (IsLoaded) RefreshVersions();
+                };
+            }
 
             _watcher = new FileSystemWatcher(GamePaths.VersionsDir)
             {
@@ -59,12 +68,12 @@ public partial class LaunchPage : UserControl
 
             void Schedule()
             {
-                Dispatcher.Invoke(() =>
+                Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    if (_watcherDebounce is null) return;
+                    if (_watcherDebounce is null || !IsLoaded) return;
                     _watcherDebounce.Stop();
                     _watcherDebounce.Start();
-                });
+                }));
             }
 
             _watcher.Created += (_, _) => Schedule();
@@ -150,6 +159,329 @@ public partial class LaunchPage : UserControl
         else
         {
             AvatarImage.Source = new BitmapImage(new Uri("pack://application:,,,/Assets/steve-head.png"));
+        }
+    }
+
+    // ==================== Minecraft 官方更新公告 ====================
+
+    private readonly Controls.LatestOperation _patchIndexOperation = new();
+    private readonly Controls.LatestOperation _patchDetailOperation = new();
+    private bool _patchStarted;
+
+    /// <summary>窗口太窄时（会和左侧的版本/启动区重叠）把公告卡片收起来。</summary>
+    private void UpdatePatchCardVisibility()
+        => PatchCard.Visibility = ActualWidth >= 1000 ? Visibility.Visible : Visibility.Collapsed;
+
+    private async Task LoadPatchIndexAsync()
+    {
+        if (_patchStarted) return;
+        _patchStarted = true;
+
+        // 有本地缓存就先显示（秒开），再后台和云端核对目录。
+        if (PatchNotesService.TryGetCachedIndex() is { } cached)
+        {
+            ApplyPatchIndex(cached);
+            _ = RefreshPatchIndexAsync();
+            return;
+        }
+
+        var lease = _patchIndexOperation.Begin();
+        PatchMetaText.Text = "正在加载官方更新公告…";
+
+        try
+        {
+            var index = await PatchNotesService.FetchIndexAsync(lease.Token);
+            if (!lease.IsCurrent) return;
+
+            ApplyPatchIndex(index);
+        }
+        catch (OperationCanceledException)
+        {
+            _patchStarted = false;
+        }
+        catch (Exception ex)
+        {
+            _patchStarted = false;
+            AppLog.Error(ex, "load patch notes index");
+            if (lease.IsCurrent) PatchMetaText.Text = "官方更新公告加载失败，稍后再试。";
+        }
+    }
+
+    private void ApplyPatchIndex(IReadOnlyList<PatchNoteEntry> index)
+    {
+        _patchIndex = index;
+        PatchVersionCombo.ItemsSource = index;
+        PatchVersionCombo.SelectedItem = index.FirstOrDefault(entry => entry.IsRelease) ?? index[0];
+    }
+
+    /// <summary>缓存先显示之后，后台再拉一次官方目录；只有出现新条目才改 UI 列表。</summary>
+    private async Task RefreshPatchIndexAsync()
+    {
+        var lease = _patchIndexOperation.Begin();
+        try
+        {
+            var fresh = await PatchNotesService.FetchIndexAsync(lease.Token);
+            if (!lease.IsCurrent || SamePatchIndex(_patchIndex, fresh)) return;
+
+            // 用户正在翻筛选后的下拉时不要打断：只把新目录存下来，等还原列表时生效。
+            if (!ReferenceEquals(PatchVersionCombo.ItemsSource, _patchIndex))
+            {
+                _patchIndex = fresh;
+                return;
+            }
+
+            ApplyRefreshedPatchIndex(fresh);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { AppLog.Error(ex, "refresh patch notes index"); }
+    }
+
+    private static bool SamePatchIndex(IReadOnlyList<PatchNoteEntry> a, IReadOnlyList<PatchNoteEntry> b)
+        => a.Count == b.Count
+           && a.Zip(b).All(pair => pair.First.Id == pair.Second.Id
+                                   && pair.First.Title == pair.Second.Title
+                                   && pair.First.Date == pair.Second.Date);
+
+    private void ApplyRefreshedPatchIndex(IReadOnlyList<PatchNoteEntry> fresh)
+    {
+        var currentId = _currentPatch?.Id;
+        var same = fresh.FirstOrDefault(entry => entry.Id == currentId)
+                   ?? fresh.FirstOrDefault(entry => entry.IsRelease) ?? fresh[0];
+
+        _patchFiltering = true;
+        try
+        {
+            _patchIndex = fresh;
+            PatchVersionCombo.ItemsSource = fresh;
+            PatchVersionCombo.SelectedItem = same;
+            PatchVersionCombo.Text = same.ToString();
+        }
+        finally
+        {
+            _patchFiltering = false;
+        }
+
+        _currentPatch = same;
+        if (currentId != same.Id) _ = RefreshPatchBodyAsync();
+    }
+
+    private PatchNoteEntry? _currentPatch;
+    private IReadOnlyList<PatchNoteEntry> _patchIndex = [];
+    private bool _patchFiltering;
+
+    /// <summary>可编辑 ComboBox：输入文字时就地过滤版本列表（版本号 / 正式版 / 快照）。</summary>
+    private void PatchVersionText_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_patchFiltering || _currentPatch is null) return;
+
+        var text = PatchVersionCombo.Text ?? string.Empty;
+        if (string.Equals(text, _currentPatch.ToString(), StringComparison.Ordinal)) return;
+
+        FilterPatchVersions(text);
+    }
+
+    private void FilterPatchVersions(string query)
+    {
+        var text = query.Trim();
+        var filtered = _patchIndex
+            .Where(entry => text.Length == 0
+                || entry.ToString().Contains(text, StringComparison.OrdinalIgnoreCase)
+                || entry.Title.Contains(text, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        // 换 ItemsSource 会让 WPF 清掉可编辑文本框的 Text 和选区；
+        // 先记住选区，过滤后把文字和光标原样放回去（否则光标会跳到最前）。
+        var edit = PatchVersionCombo.Template?.FindName("PART_EditableTextBox", PatchVersionCombo) as TextBox;
+        var selectionStart = edit?.SelectionStart ?? query.Length;
+        var selectionLength = edit?.SelectionLength ?? 0;
+
+        _patchFiltering = true;
+        try
+        {
+            PatchVersionCombo.ItemsSource = filtered;
+            PatchVersionCombo.Text = query;
+            PatchVersionCombo.IsDropDownOpen = filtered.Count > 0;
+
+            if (edit is not null)
+            {
+                edit.SelectionStart = Math.Min(selectionStart, edit.Text.Length);
+                edit.SelectionLength = Math.Min(selectionLength, edit.Text.Length - edit.SelectionStart);
+            }
+        }
+        finally
+        {
+            _patchFiltering = false;
+        }
+
+        if (filtered.Count == 0 && text.Length > 0)
+            (Window.GetWindow(this) as MainWindow)?.ShowToast("没有找到匹配的版本：" + text);
+    }
+
+    private void PatchVersionCombo_DropDownClosed(object sender, EventArgs e)
+    {
+        if (_patchFiltering) return;
+        if (!ReferenceEquals(PatchVersionCombo.ItemsSource, _patchIndex)) RestorePatchVersionList();
+    }
+
+    private void PatchVersionCombo_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (_patchFiltering) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (PatchVersionCombo.IsKeyboardFocusWithin || PatchVersionCombo.IsDropDownOpen || _currentPatch is null) return;
+            if (!string.Equals(PatchVersionCombo.Text, _currentPatch.ToString(), StringComparison.Ordinal))
+                RestorePatchVersionList();
+        }), DispatcherPriority.Input);
+    }
+
+    /// <summary>没选中就关掉下拉 / 搜不到时，还原完整列表和当前版本。</summary>
+    private void RestorePatchVersionList()
+    {
+        var current = _patchIndex.FirstOrDefault(entry => entry.Id == _currentPatch?.Id) ?? _currentPatch;
+
+        _patchFiltering = true;
+        try
+        {
+            PatchVersionCombo.ItemsSource = _patchIndex;
+            PatchVersionCombo.SelectedItem = current;
+            PatchVersionCombo.Text = current?.ToString() ?? string.Empty;
+            _currentPatch = current;
+        }
+        finally
+        {
+            _patchFiltering = false;
+        }
+    }
+
+    private void PatchVersion_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        var filtered = !ReferenceEquals(PatchVersionCombo.ItemsSource, _patchIndex);
+
+        if (e.Key == Key.Escape && (PatchVersionCombo.IsDropDownOpen || filtered))
+        {
+            PatchVersionCombo.IsDropDownOpen = false;
+            if (filtered) RestorePatchVersionList();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key != Key.Enter) return;
+
+        if (PatchVersionCombo.SelectedItem is not PatchNoteEntry
+            && PatchVersionCombo.ItemsSource is IEnumerable<PatchNoteEntry> candidates)
+        {
+            if (candidates.FirstOrDefault() is { } first)
+                PatchVersionCombo.SelectedItem = first;
+            else if (filtered)
+                RestorePatchVersionList();
+            e.Handled = true;
+        }
+    }
+
+
+    private async void PatchVersion_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_patchFiltering) return;
+
+        _currentPatch = PatchVersionCombo.SelectedItem as PatchNoteEntry;
+        if (_currentPatch is not null && PatchVersionCombo.IsEditable
+            && PatchVersionCombo.Text != _currentPatch.ToString())
+            PatchVersionCombo.Text = _currentPatch.ToString();
+        await RefreshPatchBodyAsync();
+    }
+
+    private async void PatchWikiToggle_Click(object sender, RoutedEventArgs e) => await RefreshPatchBodyAsync();
+
+    private async Task RefreshPatchBodyAsync()
+    {
+        if (_currentPatch is not { } entry) return;
+
+        var lease = _patchDetailOperation.Begin();
+        var wiki = PatchWikiToggle.IsChecked != true;
+        PatchMetaText.Text = entry.Title + " · 正在加载…";
+
+        try
+        {
+            if (wiki)
+            {
+                var extract = await PatchNotesService.GetWikiExtractAsync(entry, lease.Token);
+                if (!lease.IsCurrent) return;
+
+                if (string.IsNullOrWhiteSpace(extract))
+                {
+                    PatchMetaText.Text = entry.Title + " · " + DisplayDate(entry.Date);
+                    ShowBlocks([new PatchNoteBlock("p", "中文 Minecraft Wiki 暂无该版本的翻译。")]);
+                    PatchSourceText.Text = "中文 Minecraft Wiki · zh.minecraft.wiki";
+                    return;
+                }
+
+                PatchMetaText.Text = entry.Title + " · " + DisplayDate(entry.Date);
+                ShowBlocks(PatchNoteWiki.ToBlocks(extract));
+                PatchSourceText.Text = "翻译来自 中文 Minecraft Wiki · zh.minecraft.wiki（CC BY-NC-SA 3.0）";
+                return;
+            }
+
+            var html = await PatchNotesService.GetBodyAsync(entry, lease.Token);
+            if (!lease.IsCurrent) return;
+
+            PatchMetaText.Text = entry.Title + " · " + DisplayDate(entry.Date);
+            ShowBlocks(PatchNoteHtml.ToBlocks(html));
+            PatchSourceText.Text = "内容来自 Minecraft 官方更新日志（英文原文） · launchercontent.mojang.com";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex, wiki ? "load wiki patch translation" : "load patch notes body");
+            if (!lease.IsCurrent) return;
+
+            PatchMetaText.Text = entry.Title;
+            PatchBodyPanel.Children.Clear();
+            PatchBodyPanel.Children.Add(new TextBlock
+            {
+                Text = (wiki ? "中文 Wiki 翻译没能加载出来：" : "这篇公告没能加载出来：") + ex.Message,
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 13,
+                Margin = new Thickness(0, 8, 0, 0),
+            });
+        }
+    }
+
+    private static string DisplayDate(string value)
+        => DateTimeOffset.TryParse(value, out var date) ? date.ToLocalTime().ToString("yyyy-MM-dd") : "";
+
+    private void ShowBlocks(IReadOnlyList<PatchNoteBlock> blocks)
+    {
+        PatchBodyPanel.Children.Clear();
+
+        foreach (var block in blocks)
+        {
+            var text = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                Text = block.Kind == "li" ? "•  " + block.Text : block.Text,
+            };
+
+            switch (block.Kind)
+            {
+                case "h1":
+                    text.FontSize = 19; text.FontWeight = FontWeights.SemiBold; text.Margin = new Thickness(0, 14, 0, 4); break;
+                case "h2":
+                    text.FontSize = 16; text.FontWeight = FontWeights.SemiBold; text.Margin = new Thickness(0, 14, 0, 4); break;
+                case "h3":
+                    text.FontSize = 14.5; text.FontWeight = FontWeights.SemiBold; text.Margin = new Thickness(0, 10, 0, 2); break;
+                case "h4":
+                    text.FontSize = 13.5; text.FontWeight = FontWeights.SemiBold; text.Margin = new Thickness(0, 8, 0, 2); break;
+                case "li":
+                    text.FontSize = 13.5; text.Margin = new Thickness(8, 0, 0, 3); break;
+                case "quote":
+                    text.FontSize = 13.5; text.FontStyle = FontStyles.Italic; text.Margin = new Thickness(0, 0, 0, 6); break;
+                default:
+                    text.FontSize = 13.5; text.Margin = new Thickness(0, 0, 0, 8); break;
+            }
+
+            text.SetResourceReference(TextBlock.ForegroundProperty,
+                block.Kind is "h1" or "h2" or "h3" or "h4" ? "Ink" : "InkSoft");
+            PatchBodyPanel.Children.Add(text);
         }
     }
 

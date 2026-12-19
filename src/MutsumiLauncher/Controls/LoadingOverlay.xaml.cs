@@ -18,6 +18,9 @@ public partial class LoadingOverlay : UserControl
     public LoadingOverlay()
     {
         InitializeComponent();
+        Loaded += (_, _) => UpdateState();
+        Unloaded += (_, _) => Spin.BeginAnimation(RotateTransform.AngleProperty, null);
+        IsVisibleChanged += (_, _) => UpdateAnimation();
     }
 
     public bool IsActive
@@ -45,7 +48,12 @@ public partial class LoadingOverlay : UserControl
     {
         Visibility = IsActive ? Visibility.Visible : Visibility.Collapsed;
 
-        if (IsActive)
+        UpdateAnimation();
+    }
+
+    private void UpdateAnimation()
+    {
+        if (IsActive && IsVisible && IsLoaded && UiMotion.Enabled)
         {
             var animation = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(900))
             {

@@ -23,6 +23,8 @@
                     Margin="0,0,10,0" Click="OpenBackupsFolder_Click" />
             <Button Style="{StaticResource SecondaryButton}" Content="刷新" Width="110"
                     Click="Refresh_Click" />
+            <Button x:Name="CancelBackupButton" Style="{StaticResource SecondaryButton}" Content="取消备份"
+                    Margin="10,0,0,0" Visibility="Collapsed" Click="CancelBackup_Click" />
         </WrapPanel>
 
         <Border Grid.Row="2" Style="{StaticResource GlassCard}" Padding="18,12" Margin="0,12,0,0">
