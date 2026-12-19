@@ -107,8 +107,12 @@
                         <StackPanel x:Name="PatchBodyPanel" Margin="22,2,22,10" />
                     </ScrollViewer>
 
-                    <TextBlock Grid.Row="2" Style="{StaticResource Caption}" Margin="22,0,22,12"
-                               Text="内容来自 Minecraft 官方更新日志（英文原文） · launchercontent.mojang.com" />
+                    <StackPanel Grid.Row="2" Margin="22,0,22,12">
+                        <CheckBox x:Name="PatchWikiToggle" Style="{StaticResource MtlCheckBox}"
+                                  Content="显示中文 Wiki 翻译" Click="PatchWikiToggle_Click" />
+                        <TextBlock x:Name="PatchSourceText" Style="{StaticResource Caption}" Margin="0,4,0,0"
+                                   Text="内容来自 Minecraft 官方更新日志（英文原文） · launchercontent.mojang.com" />
+                    </StackPanel>
                 </Grid>
             </Border>
 </Grid>

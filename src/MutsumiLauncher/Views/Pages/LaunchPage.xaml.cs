@@ -196,32 +196,63 @@ public partial class LaunchPage : UserControl
         }
     }
 
+    private PatchNoteEntry? _currentPatch;
+
     private async void PatchVersion_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (PatchVersionCombo.SelectedItem is not PatchNoteEntry entry) return;
+        _currentPatch = PatchVersionCombo.SelectedItem as PatchNoteEntry;
+        await RefreshPatchBodyAsync();
+    }
+
+    private async void PatchWikiToggle_Click(object sender, RoutedEventArgs e) => await RefreshPatchBodyAsync();
+
+    private async Task RefreshPatchBodyAsync()
+    {
+        if (_currentPatch is not { } entry) return;
 
         var lease = _patchDetailOperation.Begin();
+        var wiki = PatchWikiToggle.IsChecked == true;
         PatchMetaText.Text = entry.Title + " · 正在加载…";
 
         try
         {
+            if (wiki)
+            {
+                var extract = await PatchNotesService.GetWikiExtractAsync(entry, lease.Token);
+                if (!lease.IsCurrent) return;
+
+                if (string.IsNullOrWhiteSpace(extract))
+                {
+                    PatchMetaText.Text = entry.Title + " · " + DisplayDate(entry.Date);
+                    ShowBlocks([new PatchNoteBlock("p", "中文 Minecraft Wiki 暂无该版本的翻译。")]);
+                    PatchSourceText.Text = "中文 Minecraft Wiki · zh.minecraft.wiki";
+                    return;
+                }
+
+                PatchMetaText.Text = entry.Title + " · " + DisplayDate(entry.Date);
+                ShowBlocks(PatchNoteWiki.ToBlocks(extract));
+                PatchSourceText.Text = "翻译来自 中文 Minecraft Wiki · zh.minecraft.wiki（CC BY-NC-SA 3.0）";
+                return;
+            }
+
             var html = await PatchNotesService.GetBodyAsync(entry, lease.Token);
             if (!lease.IsCurrent) return;
 
             PatchMetaText.Text = entry.Title + " · " + DisplayDate(entry.Date);
-            ShowPatchBody(html);
+            ShowBlocks(PatchNoteHtml.ToBlocks(html));
+            PatchSourceText.Text = "内容来自 Minecraft 官方更新日志（英文原文） · launchercontent.mojang.com";
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            AppLog.Error(ex, "load patch notes body");
+            AppLog.Error(ex, wiki ? "load wiki patch translation" : "load patch notes body");
             if (!lease.IsCurrent) return;
 
             PatchMetaText.Text = entry.Title;
             PatchBodyPanel.Children.Clear();
             PatchBodyPanel.Children.Add(new TextBlock
             {
-                Text = "这篇公告没能加载出来：" + ex.Message,
+                Text = (wiki ? "中文 Wiki 翻译没能加载出来：" : "这篇公告没能加载出来：") + ex.Message,
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = 13,
                 Margin = new Thickness(0, 8, 0, 0),
@@ -232,11 +263,11 @@ public partial class LaunchPage : UserControl
     private static string DisplayDate(string value)
         => DateTimeOffset.TryParse(value, out var date) ? date.ToLocalTime().ToString("yyyy-MM-dd") : "";
 
-    private void ShowPatchBody(string html)
+    private void ShowBlocks(IReadOnlyList<PatchNoteBlock> blocks)
     {
         PatchBodyPanel.Children.Clear();
 
-        foreach (var block in PatchNoteHtml.ToBlocks(html))
+        foreach (var block in blocks)
         {
             var text = new TextBlock
             {

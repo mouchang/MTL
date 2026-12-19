@@ -3,6 +3,20 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5-beta.6] - 2026-12-19
+
+### 更新内容
+
+- 更新公告卡片新增「显示中文 Wiki 翻译」勾选：中文 Minecraft Wiki 的社区翻译（默认关闭，保持官方英文原文）
+- 当前 433 个版本全部能对上中文词条；切换版本 / 切换语言都会重新加载
+
+### 技术实现
+
+- `PatchNotesService.GetWikiExtractAsync`：`zh.minecraft.wiki/api.php?action=query&prop=extracts&explaintext=1…`，标题为 `Java版{version}`
+- 关键点：zh.minecraft.wiki 的 Cloudflare 会拒绝浏览器式 UA（返回 403 Please wait）；用带产品名的 `HttpUtil.DefaultUserAgent` 即可 200
+- `PatchNoteWiki.ToBlocks`：== 标题 → h1~h4、空行分段、过滤视频/注释/参考/导航等尾节；单行无句号的短段当小标题
+- 页脚标注来源「中文 Minecraft Wiki · zh.minecraft.wiki（CC BY-NC-SA 3.0）」
+
 ## [1.1.5-beta.5] - 2026-12-19
 
 ### 更新内容

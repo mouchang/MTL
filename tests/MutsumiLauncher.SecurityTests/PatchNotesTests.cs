@@ -13,6 +13,15 @@ internal static class PatchNotesTests
                 throw new InvalidOperationException("公告目录解析不正确");
         });
 
+check("中文 Wiki 摘录转排版块", () =>
+        {
+            const string extract = "这是简介。\n\n== 更改 ==\n\n=== 常规 ===\nRealms\n\n现在可以上传。\n\n== 视频 ==\n视频正文\n\n== 参考 ==\n";
+            var blocks = PatchNoteWiki.ToBlocks(extract);
+            var kinds = string.Join(",", blocks.Select(b => b.Kind));
+            if (kinds != "p,h1,h2,h4,p" || blocks[1].Text != "更改" || blocks[3].Text != "Realms")
+                throw new InvalidOperationException("Wiki 摘录转块不正确：" + kinds);
+        });
+
         check("官方更新公告 HTML 转块（不闭合标签也能处理）", () =>
         {
             const string html = "<p>Intro<p>Happy &amp; mining<h1>Changes</h1><ul><li>Fixed a <code>bug</code> <li>Added <a href=https://example.com>x</a></ul>";

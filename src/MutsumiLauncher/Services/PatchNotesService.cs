@@ -58,6 +58,42 @@ public static class PatchNotesService
         return body;
     }
 
+    private const string WikiApi = "https://zh.minecraft.wiki/api.php";
+    private static readonly HttpClient WikiHttp = HttpUtil.Create(TimeSpan.FromSeconds(20));
+    private static readonly Dictionary<string, string?> WikiCache = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 中文 Minecraft Wiki 该版本的翻译（MediaWiki TextExtracts 纯文本）；页面不存在时返回 null。
+    /// 注意：zh.minecraft.wiki 的 Cloudflare 会打回浏览器式 UA（403）；带产品名的 HttpUtil.DefaultUserAgent 可正常访问。
+    /// </summary>
+    public static async Task<string?> GetWikiExtractAsync(PatchNoteEntry entry, CancellationToken token = default)
+    {
+        if (WikiCache.TryGetValue(entry.Version, out var cached)) return cached;
+
+        var title = "Java版" + entry.Version;
+        var url = WikiApi
+                  + "?action=query&prop=extracts&explaintext=1&redirects=1&format=json&formatversion=2&titles="
+                  + Uri.EscapeDataString(title);
+
+        var text = await WikiHttp.GetStringAsync(url, token);
+        using var doc = JsonDocument.Parse(text);
+
+        string? extract = null;
+        if (doc.RootElement.TryGetProperty("query", out var query)
+            && query.TryGetProperty("pages", out var pages) && pages.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var page in pages.EnumerateArray())
+            {
+                if (page.TryGetProperty("missing", out var missing) && missing.ValueKind == JsonValueKind.True) continue;
+                if (page.TryGetProperty("extract", out var value) && value.ValueKind == JsonValueKind.String)
+                    extract = value.GetString();
+            }
+        }
+
+        WikiCache[entry.Version] = extract;
+        return extract;
+    }
+
     internal static IReadOnlyList<PatchNoteEntry> ParseIndex(string json)
     {
         using var doc = JsonDocument.Parse(json);
