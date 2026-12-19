@@ -108,7 +108,7 @@ dotnet publish src/MutsumiLauncher/MutsumiLauncher.csproj -c Release -r win-x64 
   --self-contained true -o dist/publish
 
 # 可选：打安装包（需要 Inno Setup 6.7+）
-ISCC.exe /DAPP_VERSION=1.1.4 installer/MutsumiLauncher.iss
+ISCC.exe /DAPP_VERSION=1.1.5 installer/MutsumiLauncher.iss
 ```
 
 仓库结构：

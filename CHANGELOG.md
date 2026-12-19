@@ -3,6 +3,50 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5] - 2026-12-19
+
+### 更新内容
+
+#### 界面
+
+- 顶栏导航重做：去掉底片，选中项改为主色文字 + 圆角「墨条」下划线；切换时墨条随距离轻微拉伸后回稳（360ms），选中文字淡入
+- 启动页新增「官方更新公告」卡片：默认显示中文 Minecraft Wiki 翻译，可勾选「显示英文原文」；覆盖 433 个正式版 / 快照
+- 版本选择框可搜索：输入版本号 / 快照 / 正式版即时过滤，回车选第一个，Esc 或失焦还原
+- 更新公告本地缓存：首次加载后存到 data/cache/patch-notes，之后启动先显示缓存，后台再和云端核对，有新条目才刷新列表
+- 「导入现有 .minecraft」对话框的勾选框改为应用主题样式；修正未勾选边框几乎看不见的问题
+- 窗口圆角改用 HWND 区域裁切，去掉圆角外的浅色漏边；动效统一、页面懒创建
+
+#### Java 运行时
+
+- 本机没有合适 Java 时，改用 Mojang java-runtime 清单 + BMCLAPI 镜像按文件下载（替代 Adoptium 源）
+- 每个文件 SHA-1 校验，已存在且有效的跳过；失败 / 取消会清掉半成品；下载后实际运行验证才提交
+
+#### Mod 管理
+
+- 批量更新时进度条右侧显示「取消更新」，一键停止剩余更新
+
+#### 安全与稳定性
+
+- 自动更新改为验签：内置公钥校验 update-manifest 签名，并校验安装包 SHA-256
+- 账号令牌使用当前 Windows 用户的 DPAPI 加密保存，不再写明文；日志统一脱敏
+- 导入路径 / 压缩包边界校验，拒绝路径穿越、目录联接等
+- 配置损坏时加密隔离，不再静默用默认值覆盖
+- 版本安装、整合包导入、存档备份还原、Mod 更新改为「暂存 → 校验 → 提交」，失败可回滚
+- 实例迁移 / 运行增加互斥闸门；游戏进程独立租约直到退出与日志排空
+- 修复 NeoForge 启动 classpath 重复导致的引导失败
+- 修复删除没保存过设置的版本时报「实例设置删除未完成」的问题
+
+#### 测试与工程
+
+- 新增零依赖的安全回归测试套件与签名工具，接入 CI（build.yml 同时覆盖 beta 分支）
+
+### 技术实现
+
+- 顶栏：NavSelection 透明容器里的 3px NavUnderline；`UiMotion.ToStretch` 关键帧拉伸，360ms QuinticEase.EaseOut
+- 公告：`launchercontent.mojang.com/v2/javaPatchNotes.json` + `zh.minecraft.wiki` TextExtracts（带产品名的 UA 过 Cloudflare），磁盘缓存 + 后台比对刷新
+- Java：`JavaRuntimeService.EnsureMojangAsync` 走 Mojang all.json 选组件、manifest 文件清单、官方 / BMCLAPI 双源、4 路并发
+- 事务与安全：`UpdateTrust` / `SecretProtection` / `LogRedactor` / `SafePaths` 等组件；安全测试接 CI
+
 ## [1.1.5-beta.10] - 2026-12-19
 
 ### 更新内容

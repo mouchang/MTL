@@ -14,8 +14,8 @@
 缺少密钥或签名失败会终止发布；不再提前删除已有 Release。
 
 ```bash
-git tag v1.1.4
-git push origin v1.1.4
+git tag v1.1.5
+git push origin v1.1.5
 ```
 
 也可以在 Actions → Release → Run workflow 手动输入 tag。Release 标题由 tag 自动生成：
@@ -31,10 +31,10 @@ git push origin v1.1.4
 # 1. 自包含发布
 dotnet publish src/MutsumiLauncher/MutsumiLauncher.csproj `
   -c Release -r win-x64 --self-contained true `
-  -p:Version=1.1.4 -p:DebugType=None -o dist\publish
+  -p:Version=1.1.5 -p:DebugType=None -o dist\publish
 
-# 2. 编译安装器（输出 dist\MutsumiLauncher-1.1.4-Setup.exe）
-"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAPP_VERSION=1.1.4 installer\MutsumiLauncher.iss
+# 2. 编译安装器（输出 dist\MutsumiLauncher-1.1.5-Setup.exe）
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAPP_VERSION=1.1.5 installer\MutsumiLauncher.iss
 ```
 
 安装器行为：
