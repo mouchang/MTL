@@ -3,6 +3,18 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5-beta.8] - 2026-12-19
+
+### 更新内容
+
+- 修复版本搜索框：输入过滤后光标不再跳到文本最前面，输入的文本和选区保持不变
+- 仍然是输入即过滤（和资源页搜索框一样的自动筛选手感）
+
+### 技术实现
+
+- 过滤会替换 ComboBox 的 ItemsSource，WPF 会因此清空可编辑文本框的 Text 和选区导致光标归零
+- 先记录 `PART_EditableTextBox` 的 `SelectionStart` / `SelectionLength`，写完 ItemsSource、Text、IsDropDownOpen 后原样恢复选区
+
 ## [1.1.5-beta.7] - 2026-12-19
 
 ### 更新内容

@@ -225,12 +225,24 @@ public partial class LaunchPage : UserControl
                 || entry.Title.Contains(text, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
+        // 换 ItemsSource 会让 WPF 清掉可编辑文本框的 Text 和选区；
+        // 先记住选区，过滤后把文字和光标原样放回去（否则光标会跳到最前）。
+        var edit = PatchVersionCombo.Template?.FindName("PART_EditableTextBox", PatchVersionCombo) as TextBox;
+        var selectionStart = edit?.SelectionStart ?? query.Length;
+        var selectionLength = edit?.SelectionLength ?? 0;
+
         _patchFiltering = true;
         try
         {
             PatchVersionCombo.ItemsSource = filtered;
-            PatchVersionCombo.IsDropDownOpen = filtered.Count > 0;
             PatchVersionCombo.Text = query;
+            PatchVersionCombo.IsDropDownOpen = filtered.Count > 0;
+
+            if (edit is not null)
+            {
+                edit.SelectionStart = Math.Min(selectionStart, edit.Text.Length);
+                edit.SelectionLength = Math.Min(selectionLength, edit.Text.Length - edit.SelectionStart);
+            }
         }
         finally
         {
