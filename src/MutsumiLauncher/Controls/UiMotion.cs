@@ -45,6 +45,41 @@ public static class UiMotion
         target.BeginAnimation(property, animation, HandoffBehavior.SnapshotAndReplace);
     }
 
+    /// <summary>
+    /// 带轻微「拉伸」的过渡：先朝目标拉长一点（幅度由调用方给），再回落到位。
+    /// 用在选中墨条上，滑动时有连贯的运动感。
+    /// </summary>
+    public static void ToStretch(Animatable target, DependencyProperty property, double value, double stretch,
+        int milliseconds, bool lightweight = false)
+    {
+        var versions = Versions.GetOrCreateValue(target);
+        var version = versions.GetValueOrDefault(property) + 1;
+        versions[property] = version;
+        var from = (double)target.GetValue(property);
+        target.BeginAnimation(property, null);
+        target.SetValue(property, value);
+
+        if (Math.Abs(from - value) < 0.001 || stretch <= 0.001
+            || !(lightweight ? LightweightEnabled : Enabled)) return;
+
+        var animation = new DoubleAnimationUsingKeyFrames
+        {
+            Duration = TimeSpan.FromMilliseconds(milliseconds),
+        };
+        animation.KeyFrames.Add(new EasingDoubleKeyFrame(from, KeyTime.FromPercent(0)));
+        animation.KeyFrames.Add(new EasingDoubleKeyFrame(value * (1 + stretch), KeyTime.FromPercent(0.5),
+            new QuinticEase { EasingMode = EasingMode.EaseOut }));
+        animation.KeyFrames.Add(new EasingDoubleKeyFrame(value, KeyTime.FromPercent(1),
+            new CubicEase { EasingMode = EasingMode.EaseInOut }));
+        animation.Completed += (_, _) =>
+        {
+            if (versions.GetValueOrDefault(property) != version) return;
+            target.BeginAnimation(property, null);
+            target.SetValue(property, value);
+        };
+        target.BeginAnimation(property, animation, HandoffBehavior.SnapshotAndReplace);
+    }
+
     // UIElement 不是 Animatable；页面淡入与变换共享相同的取消/时钟回收语义。
     private static readonly ConditionalWeakTable<UIElement, FadeState> Fades = new();
     private sealed class FadeState { public long Version; }

@@ -146,26 +146,25 @@
     </Style>
 
     <!-- ============ 顶部导航 ============ -->
-    <!-- 顶栏分段控件：轨道由 NavTrack 提供，这里只负责文字/图标颜色与悬停态 -->
+    <!-- 顶栏页签：选中态交给 NavSelection 下的「墨条」，这里只管文字颜色 -->
     <Style x:Key="NavTab" TargetType="RadioButton">
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Foreground" Value="{DynamicResource InkSoft}" />
-        <Setter Property="FontSize" Value="15" />
-        <Setter Property="Height" Value="40" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="Height" Value="44" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd" Background="Transparent" CornerRadius="12" Padding="20,0">
+                    <Border x:Name="Bd" Background="Transparent" Padding="20,0">
                         <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverWash}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Ink}" />
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter Property="Foreground" Value="{DynamicResource AccentDeep}" />
-                            <Setter TargetName="Bd" Property="Background" Value="Transparent" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

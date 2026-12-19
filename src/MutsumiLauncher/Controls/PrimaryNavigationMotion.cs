@@ -9,7 +9,7 @@ namespace MutsumiLauncher.Controls;
 public static class PrimaryNavigationMotion
 {
     /// <summary>顶部导航选中态的滑动时长（比侧栏普通切换稍长，给「弹簧」留出回稳的时间）。</summary>
-    public const int SelectionMilliseconds = 320;
+    public const int SelectionMilliseconds = 360;
 
     public static readonly DependencyProperty IndicatorProperty = DependencyProperty.RegisterAttached(
         "Indicator", typeof(Border), typeof(PrimaryNavigationMotion), new PropertyMetadata(null, Changed));
@@ -59,10 +59,23 @@ public static class PrimaryNavigationMotion
 
     private static void Move(Panel tabs, RadioButton button, bool animate)
     {
-        if (GetIndicator(tabs) is { } indicator
-            && VisualTreeHelper.GetParent(indicator) is FrameworkElement host)
-            SlidingHighlight.Move(indicator, button, host, animate, lightweight: true,
-                milliseconds: SelectionMilliseconds,
-                easing: new QuinticEase { EasingMode = EasingMode.EaseOut });
+        if (GetIndicator(tabs) is not { } indicator
+            || VisualTreeHelper.GetParent(indicator) is not FrameworkElement host
+            || !host.IsAncestorOf(button)) return;
+
+        // 滑得越远，墨条拉得越长一点，滑到位再收回来（拉伸 6%~22%）
+        double distance = 0;
+        if (indicator.RenderTransform is TransformGroup { Children: [_, TranslateTransform translate] })
+        {
+            var targetX = button.TransformToAncestor(host).Transform(new Point(0, 0)).X;
+            distance = Math.Abs(targetX - translate.X);
+        }
+
+        var stretch = distance <= 4 ? 0 : Math.Min(0.22, 0.06 + distance / 900);
+
+        SlidingHighlight.Move(indicator, button, host, animate, lightweight: true,
+            milliseconds: SelectionMilliseconds,
+            easing: new QuinticEase { EasingMode = EasingMode.EaseOut },
+            stretch: stretch);
     }
 }

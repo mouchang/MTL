@@ -3,6 +3,19 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5-beta.4] - 2026-12-19
+
+### 更新内容
+
+- 顶栏导航重做：去掉底片/底轨，选中项改为主色文字 + 一条圆角「墨条」下划线
+- 切换时墨条滑动会随距离轻微拉伸、到位回弹（无过冲），选中的文字淡入
+
+### 技术实现
+
+- `NavSelection` 变成一个透明的整页签容器，里面的 `NavUnderline` 是 3px 圆角短线（左右各缩进 20）
+- `PrimaryNavigationMotion` 按位移计算拉伸幅度（6%~22%），走 `UiMotion.ToStretch` 关键帧：`from → value*(1+stretch) → value`
+- 滑动 360ms `QuinticEase.EaseOut`；容器 `RenderTransformOrigin=0.5,0.5` 让拉伸围绕中心
+
 ## [1.1.5-beta.3] - 2026-12-18
 
 ### 更新内容

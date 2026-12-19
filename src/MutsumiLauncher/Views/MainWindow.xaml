@@ -48,52 +48,44 @@
                                 <Border.RenderTransform><ScaleTransform ScaleX="0.96" /></Border.RenderTransform>
                             </Border>
 
-                            <!-- 顶栏分段控件：底轨 + 一块带轻投影的实体胶囊，随选中项滑动 -->
+                            <!-- 顶栏：不要底片，选中项 = 主色文字 + 一条会滑动的圆角「墨条」 -->
                             <Grid x:Name="NavTabLayer" HorizontalAlignment="Center" VerticalAlignment="Center"
                                   Opacity="0" IsHitTestVisible="False">
                                 <Grid.RenderTransform>
                                     <TranslateTransform Y="-6" />
                                 </Grid.RenderTransform>
 
-                                <Border x:Name="NavTrack" CornerRadius="16" Padding="4"
-                                        Background="{DynamicResource AccentTint}">
-                                    <Grid x:Name="NavTrackHost">
-                                        <Border x:Name="NavSelection" HorizontalAlignment="Left" VerticalAlignment="Top"
-                                                CornerRadius="12" Background="{DynamicResource SurfaceSolid}"
-                                                BorderBrush="{DynamicResource WindowBorder}" BorderThickness="1"
-                                                IsHitTestVisible="False" Opacity="0">
-                                            <Border.Effect>
-                                                <DropShadowEffect BlurRadius="8" ShadowDepth="1" Direction="270"
-                                                                  Opacity="0.16" Color="{DynamicResource ShadowColor}" />
-                                            </Border.Effect>
-                                        </Border>
-
-                                        <StackPanel Orientation="Horizontal"
-                                                    controls:PrimaryNavigationMotion.Indicator="{Binding ElementName=NavSelection}">
-                                            <RadioButton x:Name="NavLaunch" Style="{StaticResource NavTab}"
-                                                         GroupName="MainNav" Tag="launch" Checked="Nav_Checked">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="&#xE768;" Style="{StaticResource Glyph}" Margin="0,0,8,0" />
-                                                    <TextBlock Text="启动" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                            </RadioButton>
-                                            <RadioButton x:Name="NavDownload" Style="{StaticResource NavTab}"
-                                                         GroupName="MainNav" Tag="download" Checked="Nav_Checked">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="&#xE896;" Style="{StaticResource Glyph}" Margin="0,0,8,0" />
-                                                    <TextBlock Text="下载" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                            </RadioButton>
-                                            <RadioButton x:Name="NavSettings" Style="{StaticResource NavTab}"
-                                                         GroupName="MainNav" Tag="settings" Checked="Nav_Checked">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="&#xE713;" Style="{StaticResource Glyph}" Margin="0,0,8,0" />
-                                                    <TextBlock Text="设置" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                            </RadioButton>
-                                        </StackPanel>
-                                    </Grid>
+                                <Border x:Name="NavSelection" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                        RenderTransformOrigin="0.5,0.5"
+                                        Background="Transparent" IsHitTestVisible="False" Opacity="0">
+                                    <Border x:Name="NavUnderline" Height="3" CornerRadius="1.5" Margin="20,0,20,3"
+                                            VerticalAlignment="Bottom" Background="{DynamicResource AccentDeep}" />
                                 </Border>
+
+                                <StackPanel Orientation="Horizontal"
+                                            controls:PrimaryNavigationMotion.Indicator="{Binding ElementName=NavSelection}">
+                                    <RadioButton x:Name="NavLaunch" Style="{StaticResource NavTab}"
+                                                 GroupName="MainNav" Tag="launch" Checked="Nav_Checked">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="&#xE768;" Style="{StaticResource Glyph}" Margin="0,0,8,0" />
+                                            <TextBlock Text="启动" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="NavDownload" Style="{StaticResource NavTab}"
+                                                 GroupName="MainNav" Tag="download" Checked="Nav_Checked">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="&#xE896;" Style="{StaticResource Glyph}" Margin="0,0,8,0" />
+                                            <TextBlock Text="下载" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="NavSettings" Style="{StaticResource NavTab}"
+                                                 GroupName="MainNav" Tag="settings" Checked="Nav_Checked">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="&#xE713;" Style="{StaticResource Glyph}" Margin="0,0,8,0" />
+                                            <TextBlock Text="设置" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </RadioButton>
+                                </StackPanel>
                             </Grid>
 
                             <Button x:Name="MenuButton" Style="{StaticResource IconButton}"

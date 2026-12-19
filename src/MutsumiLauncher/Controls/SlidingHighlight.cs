@@ -20,7 +20,7 @@ public static class SlidingHighlight
     /// <summary>把高亮块移到目标控件的位置，并让它和目标同高同宽。</summary>
     public static void Move(Border indicator, FrameworkElement target, FrameworkElement container,
         bool animate, double heightInset = 0, bool allowRetry = true, bool lightweight = false,
-        int milliseconds = 0, EasingFunctionBase? easing = null)
+        int milliseconds = 0, EasingFunctionBase? easing = null, double stretch = 0)
     {
         var request = Requests.GetOrCreateValue(indicator);
         var version = ++request.Version;
@@ -33,7 +33,7 @@ public static class SlidingHighlight
             {
                 if (request.Version == version && target.ActualWidth > 0)
                     Move(indicator, target, container, animate, heightInset, allowRetry: false, lightweight: lightweight,
-                        milliseconds: milliseconds, easing: easing);
+                        milliseconds: milliseconds, easing: easing, stretch: stretch);
             }), System.Windows.Threading.DispatcherPriority.Loaded);
 
             return;
@@ -59,7 +59,10 @@ public static class SlidingHighlight
         UiMotion.To(scale, ScaleTransform.ScaleXProperty, startScaleX, animate: false);
         UiMotion.To(scale, ScaleTransform.ScaleYProperty, startScaleY, animate: false);
         var duration = milliseconds > 0 ? milliseconds : UiMotion.SelectionMilliseconds;
-        UiMotion.To(scale, ScaleTransform.ScaleXProperty, 1, transition, duration, lightweight: lightweight, easing: easing);
+        if (transition && stretch > 0.001)
+            UiMotion.ToStretch(scale, ScaleTransform.ScaleXProperty, 1, stretch, duration, lightweight: lightweight);
+        else
+            UiMotion.To(scale, ScaleTransform.ScaleXProperty, 1, transition, duration, lightweight: lightweight, easing: easing);
         UiMotion.To(scale, ScaleTransform.ScaleYProperty, 1, transition, duration, lightweight: lightweight, easing: easing);
         UiMotion.To(translate, TranslateTransform.XProperty, offset.X, transition, duration, lightweight: lightweight, easing: easing);
         UiMotion.To(translate, TranslateTransform.YProperty, offset.Y + heightInset / 2, transition, duration, lightweight: lightweight, easing: easing);
