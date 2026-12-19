@@ -3,6 +3,18 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5-beta.10] - 2026-12-19
+
+### 更新内容
+
+- 修复删除导入的 / 没改过设置的版本时提示「实例设置删除未完成：Could not find a part of the path …instances\….json.recovery.json」：instances 目录不存在时 File.Delete 会抛 DirectoryNotFoundException
+- 修复后这类版本可正常删除；之前删到一半（版本目录已删、设置没清）的，再点一次删除即可收尾
+
+### 技术实现
+
+- `InstanceSettings.Delete`：先判断 `File.Exists(ConfigurationStore.RecoveryPath(path))` 再删 recovery 文件
+- 新回归测试：「删除没保存过设置的实例不报错（无 instances 目录）」
+
 ## [1.1.5-beta.9] - 2026-12-19
 
 ### 更新内容

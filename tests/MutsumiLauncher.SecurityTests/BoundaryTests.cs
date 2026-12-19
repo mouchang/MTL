@@ -321,5 +321,32 @@ internal static class BoundaryTests
             Assert(ConfigurationStore.Load<AppConfig>(path, AppConfig.Validate).Accounts.Count == 0);
             Assert(!File.Exists(path));
         });
+
+        check("删除没保存过设置的实例不报错（无 instances 目录）", () =>
+        {
+            // 复现：导入的 / 没改过设置的实例，instances 目录不存在时旧代码的
+            // File.Delete(.json.recovery.json) 会抛 DirectoryNotFoundException。
+            var originalEnv = Environment.GetEnvironmentVariable("MTL_GAME_DIR");
+            var temp = Path.Combine(root, "delete-fixture-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(temp, ".minecraft", "versions", "imported"));
+            try
+            {
+                Environment.SetEnvironmentVariable("MTL_GAME_DIR", temp);
+                GamePaths.Reload();
+                var dir = Path.Combine(GamePaths.VersionsDir, "imported");
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "imported.json"), "{}");
+                Assert(!Directory.Exists(InstanceSettings.Dir));
+
+                InstanceService.Delete("imported");
+
+                Assert(!Directory.Exists(dir));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("MTL_GAME_DIR", originalEnv);
+                GamePaths.Reload();
+            }
+        });
     }
 }

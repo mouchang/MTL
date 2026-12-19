@@ -64,7 +64,11 @@ public sealed class InstanceSettings
         {
             var path = FileFor(version);
             if (File.Exists(path)) File.Delete(path);
-            File.Delete(ConfigurationStore.RecoveryPath(path));
+
+            // 没改过设置的实例（导入的 / 刚下载的）没有 instances 目录，
+            // File.Delete(不存在的路径) 会抛 DirectoryNotFoundException，所以先判断再删。
+            var recovery = ConfigurationStore.RecoveryPath(path);
+            if (File.Exists(recovery)) File.Delete(recovery);
         }
         catch (Exception ex)
         {
