@@ -32,9 +32,11 @@ jobs:
         run: |
           $tag = "${{ github.event.inputs.tag || github.ref_name }}"
           $version = $tag.TrimStart('v', 'V')
-
           # 标题自动生成；修复版（v1.1.5-fix.1）和正式版一样走 release 通道，只有预发布才带 Beta
-          $isFix = $version -match '^\d+\.\d+\.\d+-fix\.\d+
+          $isFix = $version -match '^\d+\.\d+\.\d+-fix\.\d+$'
+          if ($isFix) { $title = "MTL Release v" + ($version -replace '-fix\.', ' fix ') }
+          elseif ($tag -match "-") { $title = "MTL Beta v$version" }
+          else { $title = "MTL Release v$version" }
 
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
