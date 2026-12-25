@@ -11,6 +11,10 @@ public readonly record struct Semver(int Major, int Minor, int Patch, string Pre
 
     public bool IsPrerelease => Prerelease.Length > 0;
 
+    /// <summary>1.1.5-fix.1 这类修复版：同一核心版本的正式版之后、下一版本之前。</summary>
+    public bool IsFix => Prerelease.StartsWith("fix", StringComparison.OrdinalIgnoreCase)
+                         && (Prerelease.Length == 3 || Prerelease[3] == '.');
+
     public static Semver Parse(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return Zero;
@@ -46,10 +50,12 @@ public readonly record struct Semver(int Major, int Minor, int Patch, string Pre
         result = Patch.CompareTo(other.Patch);
         if (result != 0) return result;
 
-        // 语义化版本：带预发布后缀的比正式版小
+        // 通常带预发布后缀的比正式版小；但 -fix.N 是正式版的修复版，排在正式版之后
         if (Prerelease.Length == 0 && other.Prerelease.Length == 0) return 0;
-        if (Prerelease.Length == 0) return 1;
-        if (other.Prerelease.Length == 0) return -1;
+        if (Prerelease.Length == 0) return other.IsFix ? -1 : 1;
+        if (other.Prerelease.Length == 0) return IsFix ? 1 : -1;
+
+        if (IsFix != other.IsFix) return IsFix ? 1 : -1;
 
         return ComparePrerelease(Prerelease, other.Prerelease);
     }

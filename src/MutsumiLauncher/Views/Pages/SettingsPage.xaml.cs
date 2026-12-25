@@ -42,7 +42,7 @@ public partial class SettingsPage : UserControl
             else if (MemoryManualRadio.IsChecked == true)
                 Controls.SlidingHighlight.Move(MemoryIndicator, MemoryManualRadio, MemorySegmentHost, animate: false);
 
-            foreach (var themeRadio in new[] { ThemeLightRadio, ThemeDarkRadio })
+            foreach (var themeRadio in new[] { ThemeLightRadio, ThemeDarkRadio, ThemeCustomRadio })
             {
                 if (themeRadio.IsChecked == true)
                 {

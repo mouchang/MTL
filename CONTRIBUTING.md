@@ -60,6 +60,13 @@ fix: Fabric 合并实例缺少 classpath 导致启动失败
 docs: 补充 Worker 路由冲突排查
 ```
 
+## 分支与推送流程
+
+**不要合并分支**（不要 `git merge beta` 到 `main`，反之亦然）。两条推送流程分开：
+
+- **beta 推送流（常规开发）**：所有日常开发提交都推 `beta`，`git push origin beta`；不碰 `main`。
+- **main 推送流（正式版）**：只在正式版发布时，本地直接在 `main` 的最新提交上做版本号 / CHANGELOG / 发布提交并 `git push origin main` + 打 tag；**不合并 `beta` 分支**。
+
 ## PR 检查清单
 
 - [ ] `dotnet build -c Release` 通过；

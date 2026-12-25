@@ -56,29 +56,40 @@ public partial class ExportPage : UserControl, IInstancePage
 
         if (dialog.ShowDialog() != true) return;
 
+        var options = new ModpackExporter.ExportOptions(
+            _version,
+            string.IsNullOrWhiteSpace(NameBox.Text) ? _version : NameBox.Text.Trim(),
+            string.IsNullOrWhiteSpace(VersionBox.Text) ? "1.0.0" : VersionBox.Text.Trim(),
+            ModsCheck.IsChecked == true,
+            ConfigCheck.IsChecked == true,
+            OptionsCheck.IsChecked == true,
+            ResourceCheck.IsChecked == true,
+            ShaderCheck.IsChecked == true,
+            SavesCheck.IsChecked == true);
+
+        var owner = Window.GetWindow(this);
+        var exportDialog = new ExportProgressDialog(dialog.FileName,
+            progress => ModpackExporter.ExportAsync(options, dialog.FileName, progress));
+        if (owner is not null) exportDialog.Owner = owner;
+
         _busy = true;
         StatusText.Text = "正在导出…";
 
         try
         {
-            var options = new ModpackExporter.ExportOptions(
-                _version,
-                string.IsNullOrWhiteSpace(NameBox.Text) ? _version : NameBox.Text.Trim(),
-                string.IsNullOrWhiteSpace(VersionBox.Text) ? "1.0.0" : VersionBox.Text.Trim(),
-                ModsCheck.IsChecked == true,
-                ConfigCheck.IsChecked == true,
-                OptionsCheck.IsChecked == true,
-                ResourceCheck.IsChecked == true,
-                ShaderCheck.IsChecked == true,
-                SavesCheck.IsChecked == true);
+            exportDialog.ShowDialog();
 
-            var progress = new Progress<string>(message => StatusText.Text = message);
-
-            var path = await ModpackExporter.ExportAsync(options, dialog.FileName, progress);
-
-            var size = new FileInfo(path).Length;
-            StatusText.Text = $"已导出：{Path.GetFileName(path)}（{InstanceService.FormatSize(size)}）";
-            (Window.GetWindow(this) as MainWindow)?.ShowToast("整合包导出完成");
+            if (exportDialog.Failure is { } error)
+            {
+                AppLog.Error(error, "export modpack");
+                StatusText.Text = "导出失败：" + error.Message;
+            }
+            else if (exportDialog.ExportedPath is { } path)
+            {
+                var size = new FileInfo(path).Length;
+                StatusText.Text = $"已导出：{Path.GetFileName(path)}（{InstanceService.FormatSize(size)}）";
+                (owner as MainWindow)?.ShowToast("整合包导出完成");
+            }
         }
         catch (Exception ex)
         {

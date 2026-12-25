@@ -49,6 +49,7 @@
     <SolidColorBrush x:Key="SurfacePanel" Color="#F2FFFFFF" />
     <SolidColorBrush x:Key="SurfaceFloat" Color="#F7FFFFFF" />
     <SolidColorBrush x:Key="SurfaceSolid" Color="#FFFFFFFF" />
+    <SolidColorBrush x:Key="SurfaceSunken" Color="#142E3E35" />
     <SolidColorBrush x:Key="SidebarBg" Color="#4DFFFFFF" />
     <SolidColorBrush x:Key="AvatarCard" Color="#59FFFFFF" />
     <SolidColorBrush x:Key="PillBg" Color="#73FFFFFF" />
