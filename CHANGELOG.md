@@ -3,6 +3,27 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5-fix.1] - 2026-12-25
+
+### 更新内容
+
+#### 修复
+
+- 修复用启动器导出的 `.mrpack` 整合包无法再被自己安装：`dependencies.minecraft` 改用实例真实基础版本（如 26.3），不再误写实例名；Fabric / Forge / NeoForge 加载器版本改从实例 libraries 读取，改过名的实例也能导出正确依赖
+- 自定义主题适配新界面：补上漏定义的 `SurfaceSunken`（首次启动公告免责声明的下沉底色），可改色项 57 → 58 项
+- 修正初始选中「自定义」时，主题分段高亮可能没落到「自定义」上的问题
+
+#### 改进
+
+- 导出整合包时弹出进度窗：显示当前步骤、百分比和进度条；导出在后台执行不卡界面，完成后显示文件大小
+
+### 技术实现
+
+- `ModpackExporter.BuildIndex` 用 `info.GameVersion`（`mtlBaseVersion` 优先）；`DetectLoaderVersion` 从 libraries 的 group/artifact 识别加载器版本，识别不到时明确报错
+- `ThemeService` 的亮 / 暗色板新增 `SurfaceSunken`（#142E3E35 / #4D000000）并加入 `EditableKeys`；全量核对界面用到的 DynamicResource 颜色均有定义且可改
+- 导出进度：`IProgress<ExportProgress>` + `ZipArchive.CreateEntry` 逐文件写包上报百分比；`ExportProgressDialog` 走 FloatingDialogCard
+- 版本号支持 `1.1.5-fix.N`：`Semver` 把 fix 修复版排在同核心正式版之后（并高于 beta），Release workflow 按正式版通道发布
+
 ## [1.1.6-beta.3] - 2026-12-25
 
 ### 更新内容

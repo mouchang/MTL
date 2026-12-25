@@ -23,7 +23,7 @@ git tag v1.1.5
 git push origin v1.1.5
 ```
 
-也可以在 Actions → Release → Run workflow 手动输入 tag。Release 标题由 tag 自动生成：
+修复版 tag 用 `vX.Y.Z-fix.N`（如 `v1.1.5-fix.1`）：按正式版发布，不走 beta 通道；版本排序把它排在 X.Y.Z 正式版之后。也可以在 Actions → Release → Run workflow 手动输入 tag。Release 标题由 tag 自动生成：
 正式版 `MTL Release vX.Y.Z`，带 `-` 的 tag 走 beta 通道，标题为 `MTL Beta vX.Y.Z-beta.N`。
 
 > 自动更新读取 `releases/latest`，发布资产的文件名必须包含 `Setup`。
