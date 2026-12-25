@@ -1,0 +1,36 @@
+<Window x:Class="MutsumiLauncher.Views.ExportProgressDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Mutsumi Launcher" Width="480" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        Style="{StaticResource FloatingDialogAlignedWindow}">
+
+    <Grid Margin="24">
+        <Border Style="{StaticResource FloatingDialogCard}">
+            <StackPanel Margin="24,20,24,20">
+                <TextBlock x:Name="TitleText" FontSize="17" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Ink}" Text="正在导出整合包" />
+                <TextBlock x:Name="FileText" Style="{StaticResource Caption}" Margin="0,6,0,0"
+                           TextTrimming="CharacterEllipsis" />
+
+                <ProgressBar x:Name="ProgressBar" Style="{StaticResource RoundedProgress}"
+                             Margin="0,18,0,0" Minimum="0" Maximum="100" />
+                <Grid Margin="0,8,0,0">
+                    <TextBlock x:Name="ProgressText" FontSize="12" Foreground="{DynamicResource InkSoft}"
+                               Text="准备导出…" TextTrimming="CharacterEllipsis" Margin="0,0,44,0" />
+                    <TextBlock x:Name="PercentText" FontSize="12" Foreground="{DynamicResource InkSoft}"
+                               HorizontalAlignment="Right" Text="0%" />
+                </Grid>
+
+                <TextBlock x:Name="ErrorText" Visibility="Collapsed" FontSize="12"
+                           Foreground="{DynamicResource InkSoft}" TextWrapping="Wrap"
+                           Margin="0,12,0,0" />
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+                    <Button x:Name="DoneButton" Style="{StaticResource PrimaryButton}" Content="完成"
+                            Width="96" Visibility="Collapsed" Click="Done_Click" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

@@ -19,9 +19,12 @@ public static class ModpackExporter
         bool IncludeShaderPacks,
         bool IncludeSaves);
 
+    /// <summary>导出进度：百分比 + 当前步骤文案。</summary>
+    public sealed record ExportProgress(int Percent, string Message);
+
     /// <summary>导出，返回生成的文件路径。</summary>
     public static async Task<string> ExportAsync(ExportOptions options, string targetPath,
-        IProgress<string>? progress = null, CancellationToken cancellationToken = default)
+        IProgress<ExportProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         using var operation = DataOperationGate.EnterOperation();
         var instanceDir = InstanceService.DirFor(options.Instance);
@@ -41,46 +44,64 @@ public static class ModpackExporter
             var overrides = Path.Combine(tempDir, "overrides");
             Directory.CreateDirectory(overrides);
 
-            progress?.Report("复制文件…");
+            progress?.Report(new(0, "正在收集要导出的文件…"));
+
+            var copies = new List<(string Source, string Target)>();
+            void AddDirectory(string source, string target)
+            {
+                if (!Directory.Exists(source)) return;
+                foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+                    copies.Add((file, Path.Combine(target, Path.GetRelativePath(source, file))));
+            }
 
             if (options.IncludeMods)
-                CopyRelative(Path.Combine(gameDir, "mods"), Path.Combine(overrides, "mods"));
+                AddDirectory(Path.Combine(gameDir, "mods"), Path.Combine(overrides, "mods"));
 
             if (options.IncludeConfig)
-                CopyRelative(Path.Combine(gameDir, "config"), Path.Combine(overrides, "config"));
+                AddDirectory(Path.Combine(gameDir, "config"), Path.Combine(overrides, "config"));
 
             if (options.IncludeOptions)
             {
                 var optionsFile = Path.Combine(gameDir, "options.txt");
                 if (File.Exists(optionsFile))
-                    File.Copy(optionsFile, Path.Combine(overrides, "options.txt"), overwrite: true);
+                    copies.Add((optionsFile, Path.Combine(overrides, "options.txt")));
             }
 
             if (options.IncludeResourcePacks)
-                CopyRelative(Path.Combine(gameDir, "resourcepacks"),
-                    Path.Combine(overrides, "resourcepacks"));
+                AddDirectory(Path.Combine(gameDir, "resourcepacks"), Path.Combine(overrides, "resourcepacks"));
 
             if (options.IncludeShaderPacks)
-                CopyRelative(Path.Combine(gameDir, "shaderpacks"),
-                    Path.Combine(overrides, "shaderpacks"));
+                AddDirectory(Path.Combine(gameDir, "shaderpacks"), Path.Combine(overrides, "shaderpacks"));
 
             if (options.IncludeSaves)
-                CopyRelative(Path.Combine(gameDir, "saves"), Path.Combine(overrides, "saves"));
+                AddDirectory(Path.Combine(gameDir, "saves"), Path.Combine(overrides, "saves"));
+
+            for (var i = 0; i < copies.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var (source, target) = copies[i];
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(source, target, overwrite: true);
+
+                if (i == 0 || i == copies.Count - 1 || i % 8 == 0)
+                    progress?.Report(new(70 * (i + 1) / copies.Count, $"正在复制文件（{i + 1}/{copies.Count}）…"));
+            }
 
             var isMrpack = targetPath.EndsWith(".mrpack", StringComparison.OrdinalIgnoreCase);
 
             if (isMrpack)
             {
-                progress?.Report("生成 modrinth.index.json…");
+                progress?.Report(new(72, "正在生成整合包清单…"));
                 await File.WriteAllTextAsync(Path.Combine(tempDir, "modrinth.index.json"),
                     BuildIndex(options, info), cancellationToken);
             }
 
-            progress?.Report("打包…");
+            progress?.Report(new(75, "正在打包…"));
             if (File.Exists(targetPath)) File.Delete(targetPath);
-            ZipFile.CreateFromDirectory(tempDir, targetPath, CompressionLevel.Optimal, false);
+            CreateArchive(tempDir, targetPath, percent =>
+                progress?.Report(new(75 + percent * 24 / 100, $"正在打包（{percent}%）…")));
 
-            progress?.Report("完成");
+            progress?.Report(new(100, "导出完成"));
             AppLog.Info($"export {(isMrpack ? "mrpack" : "zip")}: {targetPath}");
             return targetPath;
         }
@@ -229,16 +250,21 @@ public static class ModpackExporter
         return true;
     }
 
-    private static void CopyRelative(string source, string target)
+    private static void CreateArchive(string sourceDirectory, string targetPath, Action<int>? report)
     {
-        if (!Directory.Exists(source)) return;
+        var files = Directory.GetFiles(sourceDirectory, "*", SearchOption.AllDirectories);
+        using var stream = File.Create(targetPath);
+        using var archive = new ZipArchive(stream, ZipArchiveMode.Create);
 
-        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        for (var i = 0; i < files.Length; i++)
         {
-            var relative = Path.GetRelativePath(source, file);
-            var destination = Path.Combine(target, relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(file, destination, overwrite: true);
+            var relative = Path.GetRelativePath(sourceDirectory, files[i]).Replace('\\', '/');
+            var entry = archive.CreateEntry(relative, CompressionLevel.Optimal);
+            using (var source = File.OpenRead(files[i]))
+            using (var destination = entry.Open())
+                source.CopyTo(destination);
+
+            report?.Invoke((i + 1) * 100 / Math.Max(1, files.Length));
         }
     }
 }

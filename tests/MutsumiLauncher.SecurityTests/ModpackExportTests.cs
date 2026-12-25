@@ -48,6 +48,14 @@ internal static class ModpackExportTests
                     if (plan.Minecraft != "26.3" || plan.Fabric != "0.20.1" || plan.Forge is not null)
                         throw new InvalidOperationException("导出包无法还原为有效的导入计划。");
                 }
+
+                var reports = new List<ModpackExporter.ExportProgress>();
+                var progress = new RecordingProgress(reports);
+                ModpackExporter.ExportAsync(options, Path.Combine(temp, "pack-progress.mrpack"), progress)
+                    .GetAwaiter().GetResult();
+                if (reports.Count < 3 || reports[0].Percent != 0 || reports[^1].Percent != 100
+                    || reports.Zip(reports.Skip(1)).Any(pair => pair.Second.Percent < pair.First.Percent))
+                    throw new InvalidOperationException("导出进度缺失或不单调。");
             }
             finally
             {
@@ -55,5 +63,11 @@ internal static class ModpackExportTests
                 GamePaths.Reload();
             }
         });
+    }
+
+    private sealed class RecordingProgress(List<ModpackExporter.ExportProgress> target)
+        : IProgress<ModpackExporter.ExportProgress>
+    {
+        public void Report(ModpackExporter.ExportProgress value) => target.Add(value);
     }
 }

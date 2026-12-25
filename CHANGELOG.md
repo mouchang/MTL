@@ -3,6 +3,20 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.6-beta.2] - 2026-12-25
+
+### 更新内容
+
+- 点击「导出…」选完保存位置后弹出导出进度窗口：显示当前步骤、百分比和进度条
+- 导出改在后台线程执行，进度会实时刷新，窗口不卡；完成后显示文件名和大小，点「完成」关闭；失败显示错误信息
+
+### 技术实现
+
+- 新增 `Views/ExportProgressDialog`（FloatingDialogCard + RoundedProgress），导出期间禁止关闭窗口
+- `ModpackExporter.ExportAsync` 的 progress 改为 `IProgress<ExportProgress>`（Percent + Message）；复制阶段按文件数、打包阶段按文件数报告百分比
+- 打包从 `ZipFile.CreateFromDirectory` 改为直接 `ZipArchive.CreateEntry` 逐个写入，才能拿到打包进度
+- 新增进度单调性断言：从 0% 一直递增到 100%
+
 ## [1.1.6-beta.1] - 2026-12-25
 
 ### 更新内容
