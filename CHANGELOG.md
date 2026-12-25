@@ -3,6 +3,21 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.6-beta.3] - 2026-12-25
+
+### 更新内容
+
+- 自定义主题适配新版本界面：补上当前 UI 用到但色板里漏定义的 `SurfaceSunken`（首次启动公告免责声明的下沉底色），并加入明亮 / 暗色两套配色
+- 自定义可改色项 57 → 58，「表面与背景」组里多了「下沉底色」
+- 核对当前所有界面用到的 `{DynamicResource}` 颜色：全部都有定义、都有中文名、都在自定义可改项里
+- 修正自定义主题初始选中时，主题分段高亮可能没落在「自定义」上的问题
+
+### 技术实现
+
+- `ThemeService.LightPalette/DarkPalette` 新增 `SurfaceSunken`（#142E3E35 / #4D000000），`Palette.xaml` 同步加浅色定义，`KeyLabel` → 「下沉底色」
+- `SettingsPage` 初始 Highlight 遍历补上 `ThemeCustomRadio`
+- 新测试：自定义主题包含新界面的 SurfaceSunken 颜色
+
 ## [1.1.6-beta.2] - 2026-12-25
 
 ### 更新内容
