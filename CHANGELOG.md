@@ -3,6 +3,20 @@
 本项目从 0.1.0 开始记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.6-beta.1] - 2026-12-25
+
+### 更新内容
+
+- 修复用启动器导出的 `.mrpack` 整合包无法再被自己安装的问题
+- 导出的 `dependencies.minecraft` 改为实例真实的基础游戏版本（如 26.3），不再误写实例名「BlockMember 26.3」
+- Fabric / Forge / NeoForge 加载器版本改从实例的 libraries 读取，任意重命名的实例也能导出带完整加载器依赖的整合包
+- 无法确定加载器版本时明确提示并停止导出，不再静默产出缺加载器的整合包
+
+### 技术实现
+
+- `ModpackExporter.BuildIndex`：`dependencies.minecraft = info.GameVersion`（`mtlBaseVersion` 优先）；新增 `DetectLoaderVersion` 从实例 JSON 的 `libraries` 里按 group/artifact 识别加载器版本，返回版本去掉游戏版本前缀；旧实例名格式兜底
+- 新增回归测试：任意命名 Fabric 实例导出的 mrpack，`PackImportPlan.ReadAsync` 能还原为 `Minecraft=26.3 / Fabric=0.20.1`，且依赖字段正确
+
 ## [1.1.5] - 2026-12-19
 
 ### 更新内容

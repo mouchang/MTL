@@ -99,23 +99,29 @@ public static class ModpackExporter
 
     private static string BuildIndex(ExportOptions options, InstanceInfo info)
     {
+        // 在合并版实例里 inheritsFrom 已被去掉，真正的游戏版本放在 mtlBaseVersion（InstanceInfo.GameVersion）。
+        var gameVersion = info.GameVersion;
         var dependencies = new JsonObject
         {
-            ["minecraft"] = info.InheritsFrom ?? info.VersionId,
+            ["minecraft"] = gameVersion,
         };
+
+        var loaderVersion = DetectLoaderVersion(options.Instance, info);
+        if (info.Loader is "Fabric" or "Forge" or "NeoForge" && string.IsNullOrWhiteSpace(loaderVersion))
+            throw new InvalidOperationException($"无法确定 {info.Loader} 加载器版本，无法导出可安装的整合包。");
 
         switch (info.Loader)
         {
-            case "Fabric" when TryParseFabric(options.Instance, out var loaderVersion):
-                dependencies["fabric-loader"] = loaderVersion;
+            case "Fabric":
+                if (!string.IsNullOrWhiteSpace(loaderVersion)) dependencies["fabric-loader"] = loaderVersion;
                 break;
 
-            case "Forge" when TryParseForge(options.Instance, out var forgeVersion):
-                dependencies["forge"] = forgeVersion;
+            case "Forge":
+                if (!string.IsNullOrWhiteSpace(loaderVersion)) dependencies["forge"] = loaderVersion;
                 break;
 
-            case "NeoForge" when TryParseNeoForge(options.Instance, out var neoVersion):
-                dependencies["neoforge"] = neoVersion;
+            case "NeoForge":
+                if (!string.IsNullOrWhiteSpace(loaderVersion)) dependencies["neoforge"] = loaderVersion;
                 break;
         }
 
@@ -131,6 +137,61 @@ public static class ModpackExporter
         };
 
         return index.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    /// <summary>
+    /// 取实例实际使用的加载器版本。先看实例 JSON 里的 libraries（重命名成任意名字的实例也能认出来），
+    /// 找不到再按传统实例名的格式兜底。
+    /// </summary>
+    private static string? DetectLoaderVersion(string instance, InstanceInfo info)
+    {
+        try
+        {
+            var profilePath = Path.Combine(InstanceService.DirFor(instance), instance + ".json");
+            using var document = JsonDocument.Parse(File.ReadAllText(profilePath));
+
+            if (document.RootElement.TryGetProperty("libraries", out var libraries)
+                && libraries.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var library in libraries.EnumerateArray())
+                {
+                    if (!library.TryGetProperty("name", out var nameElement)
+                        || nameElement.GetString() is not { Length: > 0 } name)
+                        continue;
+
+                    var parts = name.Split(':');
+                    if (parts.Length < 3) continue;
+
+                    var version = parts[2];
+                    var match = info.Loader switch
+                    {
+                        "Fabric" => parts[0] == "net.fabricmc" && parts[1] == "fabric-loader",
+                        "Forge" => parts[0] == "net.minecraftforge" && parts[1] == "forge",
+                        "NeoForge" => parts[0] == "net.neoforged" && parts[1] is "neoforge" or "forge",
+                        _ => false,
+                    };
+                    if (!match) continue;
+
+                    // Forge / 旧 NeoForge 的库版本号带 "游戏版本-" 前缀（如 1.20.1-47.2.0），去掉才是整合包要的版本。
+                    var prefix = info.GameVersion + "-";
+                    return version.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                        ? version[prefix.Length..]
+                        : version;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex, "detect instance loader version");
+        }
+
+        return info.Loader switch
+        {
+            "Fabric" when TryParseFabric(instance, out var fabric) => fabric,
+            "Forge" when TryParseForge(instance, out var forge) => forge,
+            "NeoForge" when TryParseNeoForge(instance, out var neoForge) => neoForge,
+            _ => null,
+        };
     }
 
     private static bool TryParseFabric(string instance, out string version)

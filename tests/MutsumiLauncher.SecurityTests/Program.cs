@@ -67,6 +67,7 @@ try
     DownloadPolicyTests.Run(root, Check, memoryOnly);
     CurseForgeClientTests.Run(root, Check, memoryOnly);
     PackImportTests.Run(root, Check, memoryOnly);
+    ModpackExportTests.Run(root, Check, memoryOnly);
     GameProcessTests.Run(root, Check, memoryOnly);
     LaunchPreparationTests.Run(root, Check, memoryOnly);
     ExternalSourceTests.Run(root, Check, memoryOnly);
