@@ -32,6 +32,7 @@ jobs:
         run: |
           $tag = "${{ github.event.inputs.tag || github.ref_name }}"
           $version = $tag.TrimStart('v', 'V')
+
           # 标题自动生成；修复版（v1.1.5-fix.1）和正式版一样走 release 通道，只有预发布才带 Beta
           $isFix = $version -match '^\d+\.\d+\.\d+-fix\.\d+$'
           if ($isFix) { $title = "MTL Release v" + ($version -replace '-fix\.', ' fix ') }
@@ -43,119 +44,6 @@ jobs:
 
           # 带预发布标记的 tag（v1.2.0-beta.1）用 beta 通道，快捷方式会带后缀；-fix.N 是正式修复版
           $channel = if ($tag -match "-" -and -not $isFix) { "beta" } else { "" }
-          "channel=$channel" >> $env:GITHUB_OUTPUT
-          "title=$title" >> $env:GITHUB_OUTPUT
-
-      - name: Security regression tests
-        run: dotnet run --project tests/MutsumiLauncher.SecurityTests -c Release
-
-      - name: Check update signing configuration
-        env:
-          MTL_UPDATE_SIGNING_KEY: ${{ secrets.MTL_UPDATE_SIGNING_KEY }}
-        shell: pwsh
-        run: |
-          if (-not (Test-Path 'src/MutsumiLauncher/Assets/update-public-key.pem')) { throw '缺少内置更新公钥，拒绝发布' }
-          if ([string]::IsNullOrWhiteSpace($env:MTL_UPDATE_SIGNING_KEY)) { throw '缺少 MTL_UPDATE_SIGNING_KEY，拒绝发布未签名更新' }
-
-      - name: Publish
-        run: >
-          dotnet publish src/MutsumiLauncher/MutsumiLauncher.csproj
-          -c Release -r win-x64 --self-contained true
-          -p:Version=${{ steps.version.outputs.version }}
-          -p:DebugType=None -o dist/publish
-
-      - name: Install Inno Setup
-        run: choco install innosetup -y --no-progress
-
-      - name: Build installer
-        shell: pwsh
-        run: |
-          $display = if ('${{ steps.version.outputs.channel }}' -eq 'beta') { 'Mutsumi Launcher beta' } else { 'Mutsumi Launcher' }
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" '/DAPP_VERSION=${{ steps.version.outputs.version }}' "/DAPP_DISPLAY=$display" installer/MutsumiLauncher.iss
-          if (-not (Test-Path "dist/MutsumiLauncher-${{ steps.version.outputs.version }}-Setup.exe")) { throw 'Inno Setup 没有产出安装包' }
-
-      - name: Build portable zip
-        shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $target = "dist/MutsumiLauncher-${{ steps.version.outputs.version }}-portable.zip"
-          [IO.Compression.ZipFile]::CreateFromDirectory(
-            (Resolve-Path "dist/publish").Path,
-            (Join-Path (Get-Location) $target),
-            [IO.Compression.CompressionLevel]::Optimal, $false)
-          if (-not (Test-Path $target)) { throw "没有产出便携包" }
-
-      - name: Sign and verify update manifest
-        env:
-          MTL_UPDATE_SIGNING_KEY: ${{ secrets.MTL_UPDATE_SIGNING_KEY }}
-        shell: pwsh
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:MTL_UPDATE_SIGNING_KEY)) { throw '缺少 MTL_UPDATE_SIGNING_KEY，拒绝发布未签名更新' }
-          dotnet run --project tools/MutsumiLauncher.SecurityTool -c Release -- sign '${{ steps.version.outputs.version }}' 'dist/MutsumiLauncher-${{ steps.version.outputs.version }}-Setup.exe' dist
-          if ($LASTEXITCODE -ne 0) { throw '更新清单签名或内置公钥验证失败' }
-
-      - name: Extract release notes
-        shell: pwsh
-        run: |
-          $version = "${{ steps.version.outputs.version }}"
-          $lines = Get-Content CHANGELOG.md -Encoding UTF8
-          $start = -1
-
-          for ($i = 0; $i -lt $lines.Count; $i++) {
-            if ($lines[$i] -match ("^## \[" + [regex]::Escape($version) + "\]")) { $start = $i; break }
-          }
-
-          if ($start -lt 0) {
-            # 没有对应段落就退回最近一次未发布的内容
-            $body = "本版本的详细改动见 [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)。"
-          }
-          else {
-            $end = $lines.Count
-            for ($i = $start + 1; $i -lt $lines.Count; $i++) {
-              if ($lines[$i] -match "^## \[") { $end = $i; break }
-            }
-
-            $body = ($lines[($start)..($end - 1)] -join "`n").Trim()
-
-            # 去掉开头的版本标题行，页面标题已经写了版本
-            $body = ($body -split "`n" | Select-Object -Skip 1) -join "`n"
-
-            # 公告只保留「更新内容」部分；「技术实现」属于 CHANGELOG，不往发布页贴
-            $cut = $body.IndexOf("### 技术实现")
-            if ($cut -lt 0) { $cut = $body.IndexOf("### 技术细节") }
-            if ($cut -lt 0) { $cut = $body.IndexOf("### 技术") }
-            if ($cut -ge 0) { $body = $body.Substring(0, $cut) }
-
-            $body = $body.Trim()
-          }
-
-          # 发布页始终补一行 CHANGELOG 指引：技术实现不贴上去，但不能让人看不到
-          $body = $body + "`n`n完整更新说明（含技术实现）详情见 [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)。"
-
-          Set-Content -Path ".github/release-notes.generated.md" -Value $body -Encoding UTF8
-          Write-Host $body
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: ${{ steps.version.outputs.title }}
-          body_path: .github/release-notes.generated.md
-          fail_on_unmatched_files: true
-          files: |
-            dist/MutsumiLauncher-${{ steps.version.outputs.version }}-Setup.exe
-            dist/MutsumiLauncher-${{ steps.version.outputs.version }}-portable.zip
-            dist/update-manifest.json
-            dist/update-manifest.sig
-          if ($isFix) { $title = "MTL Release v" + ($version -replace '-fix\.', ' fix ') }
-          elseif ($tag -match "-") { $title = "MTL Beta v$version" }
-          else { $title = "MTL Release v$version" }
-
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          "version=$version" >> $env:GITHUB_OUTPUT
-
-          # 带预发布标记的 tag（v1.2.0-beta.1）用 beta 通道，快捷方式会带后缀
-          $channel = if ($tag -match "-") { "beta" } else { "" }
           "channel=$channel" >> $env:GITHUB_OUTPUT
           "title=$title" >> $env:GITHUB_OUTPUT
 
